@@ -133,23 +133,64 @@ expenses, attendance, activity log, reports, and the private-file signed-URL
 endpoint. Update this file first when adding or changing an endpoint, same
 discipline as the Go project.
 
+## What's done in the third pass
+
+- **Rate limiting** (PRD 9: "Berlapis: IP untuk endpoint publik, lalu per
+  user dan bisnis menurut limit plan") — `apps.core.throttling`: per-IP on
+  `/v1/auth/register` and `/v1/auth/login` (`AuthRateThrottle`, 20/min),
+  per-business and per-user everywhere else (`BusinessRateThrottle`,
+  `UserPlanRateThrottle`), both reading the limit from the business's plan
+  or `limits_override` rather than a fixed setting. DRF's built-in 429 +
+  `Retry-After` comes for free. Verified live: 21st login attempt in a
+  minute gets 429 with `Retry-After` set.
+- **Idempotency "still processing" 409** — the PRD's third case is now
+  real: `BusinessIdempotencyRecord.status_code` is nullable, and
+  `apps.core.idempotency.claim()` atomically inserts a `status_code=NULL`
+  placeholder (unique on business+key) before the view runs. A concurrent
+  request with the same key sees that placeholder and gets 409; `finish()`
+  fills in the real response on success, `abandon()` deletes the
+  placeholder on a non-2xx or an exception so a retry isn't stuck forever.
+  Verified live for all three outcomes (replay, 422 mismatch, 409 still-
+  processing).
+- **Service-record retention** (PRD 15.6) —
+  `python manage.py retention_sweep` (needs `DB_ROLE=owner`, cross-tenant):
+  60 months since the subject's last visit (latest appointment item or
+  completed checkout referencing that subject; falls back to the record's
+  own `created_at` if it has no subject or visit). Hard-deletes attachments
+  first (file, then row — a storage failure skips that record so the next
+  run retries it), then anonymises the record (title `Redacted`, body and
+  attributes wiped, soft-deleted) and writes an `actor_type=system` activity
+  log entry. `--dry-run` reports without writing. Verified live by
+  backdating a record's computed last-visit date and running the sweep.
+- **Attendance auto-close as a periodic job** —
+  `python manage.py auto_close_attendance` (needs `DB_ROLE=owner`) is the
+  "every 5 minutes" cron entry the PRD asks for, on top of the inline
+  opportunistic call at clock-in/clock-out/summary that was already there.
+
+Suggested cron (adjust the Python/manage.py paths):
+```
+*/5 * * * * cd /path/to/asgipos-python && DB_ROLE=owner .venv/bin/python manage.py auto_close_attendance
+0 3 * * *   cd /path/to/asgipos-python && DB_ROLE=owner .venv/bin/python manage.py retention_sweep
+```
+
 ## What's still not built
 
 - **Activity-log partitioning** — asgipos-go partitions `activity_log`
   monthly for its 12-month retention job (PRD 5.9); here it's a single
   table, so retention would need a periodic `DELETE WHERE created_at <
-  cutoff` job instead of `DROP PARTITION`.
-- **OpenAPI spec**, **rate limiting**, **observability/metrics**, and
-  **background jobs** (attendance auto-close is run inline opportunistically
-  instead of a periodic worker — see `apps.attendance.services.
-  auto_close_stale_sessions` — which satisfies the PRD's correctness
-  requirement but not its "every 5 minutes" cadence; same for service-record
-  retention, which has no implementation at all yet).
+  cutoff` job instead of `DROP PARTITION`. No such delete job exists yet
+  (only the two commands above).
+- **Observability/metrics** (Prometheus-style `/metrics`, structured
+  request logging with `request_id`) — only `/health` and `/ready` exist.
+- **A real job queue** — the two management commands above are meant to be
+  cron-invoked, not a River/Celery-style queue with retry and failure
+  tracking; that's still a gap if this needs to run somewhere without cron
+  (e.g. a container platform without a sidecar scheduler).
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
 - **S3-compatible storage driver** — only the `local` driver (signed URLs via
   HMAC, file on disk under `STORAGE_DIR`) exists.
-- **Idempotency "still processing" 409** — the PRD's third case (same key,
-  request still in flight) isn't implemented; only replay-on-match and
-  422-on-mismatch are.
+- **Automated tests** — everything so far has been verified by live smoke
+  tests during development, not a `pytest-django` suite. This is the
+  single biggest remaining gap for calling this production-ready.

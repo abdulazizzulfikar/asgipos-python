@@ -14,6 +14,7 @@ from .auth_serializers import (
     RegisterSerializer,
 )
 from .models import BusinessCategory, Country, User
+from .throttling import AuthRateThrottle
 
 
 class RegisterView(APIView):
@@ -25,6 +26,7 @@ class RegisterView(APIView):
 
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
 
     @transaction.atomic
     def post(self, request):
@@ -88,6 +90,7 @@ class RegisterView(APIView):
 class LoginView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
 
     def post(self, request):
         from apps.member.models import BusinessUser

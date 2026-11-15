@@ -182,7 +182,10 @@ class BusinessIdempotencyRecord(models.Model):
     business = models.ForeignKey("business.Business", on_delete=models.CASCADE)
     key = models.CharField(max_length=200)
     request_hash = models.CharField(max_length=128)
-    status_code = models.IntegerField()
+    status_code = models.IntegerField(
+        null=True, blank=True,
+        help_text="NULL means the original request is still being processed",
+    )
     response_body = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()

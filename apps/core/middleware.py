@@ -59,25 +59,54 @@ class IdempotencyMiddleware:
         # current transaction, and outside an explicit atomic() block each
         # statement is its own implicit transaction — so this must be
         # wrapped, unlike the view itself (ATOMIC_REQUESTS covers that).
+        #
+        # `claim()` atomically inserts a status_code=NULL placeholder row —
+        # "I'm handling this key now". If that fails (row already exists),
+        # the existing row tells us which of the three PRD 15.5 outcomes
+        # applies: still processing (409), a body mismatch (422), or a
+        # replay of the stored response.
         with transaction.atomic():
             tenant.apply_rls(business_id=business_id)
-            existing = idempotency.find(business_id, key)
-            if existing is not None:
-                if existing.request_hash != request_hash:
-                    return JsonResponse(
-                        {"error": {"code": "validation_failed",
-                                   "message": "Idempotency-Key reused with a different request body",
-                                   "fields": {"Idempotency-Key": "conflict"}}},
-                        status=422,
-                    )
-                return JsonResponse(existing.response_body, status=existing.status_code, safe=False)
+            record = idempotency.claim(business_id, key, request_hash_value=request_hash)
 
-        response = self.get_response(request)
-        if 200 <= response.status_code < 300 and getattr(response, "content", None):
+        if record is None:
             with transaction.atomic():
                 tenant.apply_rls(business_id=business_id)
-                idempotency.store(
-                    business_id, key, request_hash_value=request_hash,
-                    status_code=response.status_code, response_body=idempotency.parse_body(response),
+                existing = idempotency.find(business_id, key)
+            if existing is None:
+                return self.get_response(request)  # lost a race with a concurrent abandon(); just proceed
+            if existing.status_code is None:
+                return JsonResponse(
+                    {"error": {"code": "conflict",
+                               "message": "a request with this Idempotency-Key is still being processed",
+                               "fields": {}}},
+                    status=409,
                 )
+            if existing.request_hash != request_hash:
+                return JsonResponse(
+                    {"error": {"code": "validation_failed",
+                               "message": "Idempotency-Key reused with a different request body",
+                               "fields": {"Idempotency-Key": "conflict"}}},
+                    status=422,
+                )
+            return JsonResponse(existing.response_body, status=existing.status_code, safe=False)
+
+        try:
+            response = self.get_response(request)
+        except Exception:
+            with transaction.atomic():
+                tenant.apply_rls(business_id=business_id)
+                idempotency.abandon(record)
+            raise
+
+        with transaction.atomic():
+            tenant.apply_rls(business_id=business_id)
+            if 200 <= response.status_code < 300 and getattr(response, "content", None):
+                idempotency.finish(
+                    record, status_code=response.status_code, response_body=idempotency.parse_body(response)
+                )
+            else:
+                # Not a success: release the claim so a retry with the same
+                # key isn't permanently stuck behind the 409 above.
+                idempotency.abandon(record)
         return response

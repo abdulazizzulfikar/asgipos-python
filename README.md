@@ -1,0 +1,183 @@
+# Service POS & Booking API (Django)
+
+Multi-tenant backend for POS and booking (vet clinic pilot first; salon,
+carwash, workshop later). Django + DRF + PostgreSQL. This is a from-scratch
+rebuild of [`asgipos-go`](../asgipos-go) (Go/Gin/pgx) on the same database
+shape and business rules, re-expressed in Django idioms — see
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the module map and the
+list of deliberate deviations. The HTTP contract is
+[`api/openapi.yaml`](api/openapi.yaml), hand-written and kept in sync with
+the views by hand (spec-first, same convention as the Go project): change it
+first when adding or changing an endpoint.
+
+## Quick start
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env            # fill DB_*, SECRET_KEY
+
+# Two Postgres roles, same database: an owner role for migrations, a
+# restricted role (NOSUPERUSER, NOBYPASSRLS) for the running server, so
+# Row-Level Security is actually enforced. See "Tenancy" below.
+createdb asgipos_python
+psql -d asgipos_python -c "CREATE ROLE asgipos_app LOGIN PASSWORD 'apppass' NOSUPERUSER NOBYPASSRLS;"
+psql -d asgipos_python -c "GRANT CONNECT ON DATABASE asgipos_python TO asgipos_app;"
+psql -d asgipos_python -c "GRANT USAGE ON SCHEMA public TO asgipos_app;"
+psql -d asgipos_python -c "ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO asgipos_app;"
+psql -d asgipos_python -c "ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO asgipos_app;"
+
+DB_ROLE=owner python manage.py migrate
+psql -d asgipos_python -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO asgipos_app; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO asgipos_app;"
+
+python manage.py runserver     # http://localhost:8000/health
+```
+
+First business: `POST /v1/auth/register` (see `api/openapi.yaml`) creates a
+business, its first outlet, a trial entitlement, default expense categories,
+and the caller as `owner` — no separate seed command needed.
+
+## Field encryption (`nric`)
+
+Set `DATA_ENCRYPTION_KEY` (`openssl rand -base64 32`) to allow storing
+`nric` on a customer. It's encrypted with AES-256-GCM
+(`v1:<keyid>:<ciphertext>`, `apps.core.crypt`), never returned by the API
+(only `nric_masked`, last 3 characters), never written to the activity log.
+Without a key, sending `nric` is a 422. Back the key up separately: without
+it, stored values can't be recovered.
+
+## Private file storage
+
+Attachments (service-record photos, expense receipts) are private; clients
+only ever get a short-lived signed URL. Images are re-encoded through
+Pillow on upload to strip EXIF (including GPS) before the file touches
+disk. Only a `local` driver exists today (`apps.core.storage`): files under
+`STORAGE_DIR`, URLs signed with `SECRET_KEY` and served by
+`GET /v1/files/{key}?expires=...&sig=...`. An S3-compatible driver behind
+the same two functions (`save`, `sign_url`/`verify`) is the natural next
+step — see `docs/ARCHITECTURE.md`.
+
+## Layout
+
+```
+config/            settings, root urls, wsgi/asgi
+apps/
+  core/            platform: tenant scope + RLS, JWT auth, access/guard
+                   (modules, permissions, role templates, plans), enum
+                   fields, public-uuid serializer base, error envelope,
+                   idempotency middleware, storage, field encryption
+  business/        the tenant root (checkout_flow, commission_base)
+  outlet/          outlets
+  member/          business_user: membership, role, permissions, outlets
+  customer/        customers, subjects (pets/vehicles/...), CSV import
+  catalog/         services, products, packages + package components
+  team/            team members, commission rate overrides, time off
+  appointment/     booking, items, team assignment, schedule-conflict
+                   detection (Postgres EXCLUDE constraint)
+  checkout/        draft -> pending_payment -> completed | void, items,
+                   commission splits, payments/refunds, payment methods
+  wallet/          customer wallet ledger, deferred packages + redemption
+  stock/           outlet stock balances, movement ledger
+  records/         service records + attachments (signed URLs, EXIF strip)
+  reminder/        due-date reminders (fields only, no sending)
+  expense/         non-routine expenses, categories, void/correct
+  attendance/      clock in/out, session caps, auto-close, summaries
+  audit/           activity log + its DRF-view writer helper
+  report/          read-only cross-module reports
+docs/ARCHITECTURE.md   module map, design rationale, what's still missing
+api/openapi.yaml       hand-written OpenAPI 3.0 contract (94 paths)
+```
+
+Each app follows, loosely: `models.py` (schema, enums as `IntegerChoices`),
+`serializers.py` (public-uuid DTOs), `views.py` (thin — parses the request,
+calls a service function or the serializer, maps the response),
+`services.py` where the business logic is non-trivial enough to want its
+own file (checkout, wallet, stock, attendance), and a `migrations/0002_*`
+that turns on Row-Level Security (and, for ledger tables, the
+append-only trigger) for that app's tables.
+
+## Rules worth knowing
+
+- **Tenancy**: every business table has `business_id`, and forced RLS keyed
+  on `current_setting('app.business_id')`, set with `SET LOCAL` once per
+  request (`apps.core.tenant.apply_rls`, called from
+  `BusinessScopedJWTAuthentication`). The app connects as a role without
+  `BYPASSRLS` so this is a real second line of defense, not just app-level
+  filtering (`apps.core.managers.TenantManager`). Every policy reads the
+  session variable through `NULLIF(current_setting(...), '')` rather than a
+  bare cast — Postgres resets a custom GUC to `''` (not NULL) once any
+  transaction sets it and ends, which would otherwise break the next
+  transaction on a pooled connection. Another tenant's resource is always a
+  **404**, never 403.
+- **Money** is `Decimal` / decimal strings, never float. Ledgers (wallet
+  entries, stock movements, package redemptions, payments, the activity
+  log) are append-only, enforced by a Postgres trigger
+  (`apps.core.ledger`) — corrections are reversal rows, never edits.
+- **Access** is code: `apps.core.access` (modules, permissions, role
+  templates, plans+limits) — same rationale as the Go project: this
+  changes rarely, is easier to review in a diff, and doesn't need an admin
+  UI. Per-member extra grants live in `BusinessUserPermission`.
+  `apps.core.guard.Guarded` replays the Action/Query wrapper's order: token
+  → entitlement status → module-in-plan → permission → limit
+  (`guard.check_limit`) → outlet scope (`TenantQuerySet.outlet_scoped()`).
+- **Checkout**: `draft -> pending_payment -> completed | void`. Completion
+  needs payments to equal the total; `number` is gapless per outlet/month,
+  assigned only at completion. **Void requires refunds first** — all
+  payments must already net to zero before a checkout can be voided.
+- **Idempotency**: send `Idempotency-Key` on a write; a retry with the
+  identical body replays the stored response, a different body is a 422,
+  and a retry while the original is still being processed is a 409
+  (`apps.core.middleware.IdempotencyMiddleware`). This is in addition to
+  the ledger-level `idempotency_key` on wallet entries.
+- **Rate limiting**: per-IP on `/v1/auth/login` and `/v1/auth/register`
+  (20/min), per-business and per-user everywhere else, both reading the
+  limit from the business's plan (`apps.core.throttling`). 429 responses
+  carry `Retry-After`.
+- **Public ids**: every id the HTTP API accepts or returns is a UUIDv7
+  (`apps.core.uuid7`); internal `BigAutoField` primary keys never leave the
+  database (`apps.core.serializers.UUIDModelSerializer` /
+  `PublicUUIDRelatedField`).
+- **Enums** are `SmallIntegerField` + `IntegerChoices` in the database, but
+  the API always speaks the lower-case name, never the integer
+  (`apps.core.enumfields.EnumField`).
+
+## Testing
+
+No dedicated test suite has been written yet beyond `python manage.py
+check` and the live smoke tests run during development (register → login →
+outlet/catalog/team setup → appointment with conflict detection → checkout
+→ payment → completion with commission + stock side effects → refund →
+void with stock restoration → wallet top-up → attendance → expense →
+reports/activity log — see the session history for the exact curl
+sequences). Writing `pytest-django` coverage for the rules in
+`docs/ARCHITECTURE.md` (tenant isolation, concurrency, ledger immutability,
+money rounding) is the single biggest remaining gap — the Go project's own
+`internal/arch` and per-module `*_test.go` files are the reference for what
+to cover.
+
+## Background jobs
+
+There's no job queue (no River/Celery equivalent yet) — two Django
+management commands are meant to be invoked by cron instead. Both need
+`DB_ROLE=owner` since they operate across every tenant and RLS would
+otherwise hide every row:
+
+```bash
+# every 5 minutes: close any attendance session open 16+ hours (PRD 15.10)
+DB_ROLE=owner python manage.py auto_close_attendance
+
+# daily: anonymise service records past their 60-month retention (PRD 15.6)
+DB_ROLE=owner python manage.py retention_sweep            # --dry-run to preview
+```
+
+Attendance auto-close also runs inline at clock-in, clock-out, and when the
+summary is opened, so the numbers are correct even if the cron entry above
+is late or not configured — the periodic job is a backstop, not the only
+path.
+
+## What's not built yet
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — kept up to date there
+rather than duplicated here. Headline items: automated tests,
+observability/metrics, a real job queue (vs. the cron commands above),
+activity-log partitioning/retention, and an S3-compatible storage driver.

@@ -1,12 +1,14 @@
 """PRD 15.5: `Idempotency-Key` on write endpoints — additional to the
 ledger-level `idempotency_key`. Same key + same body -> replay the stored
-response. Same key + different body -> 422. ~72h TTL.
+response. Same key + different body -> 422. Same key, original request
+still in flight -> 409. ~72h TTL.
 """
 
 import hashlib
 import json
 from datetime import timedelta
 
+from django.db import IntegrityError
 from django.utils import timezone
 
 from .jwtauth import decode_access_token
@@ -49,14 +51,33 @@ def find(business_id: int, key: str) -> BusinessIdempotencyRecord | None:
     return BusinessIdempotencyRecord.objects.filter(business_id=business_id, key=key).first()
 
 
-def store(business_id: int, key: str, *, request_hash_value: str, status_code: int, response_body) -> None:
-    BusinessIdempotencyRecord.objects.get_or_create(
-        business_id=business_id, key=key,
-        defaults={
-            "request_hash": request_hash_value, "status_code": status_code,
-            "response_body": response_body, "expires_at": timezone.now() + timedelta(hours=TTL_HOURS),
-        },
-    )
+def claim(business_id: int, key: str, *, request_hash_value: str) -> BusinessIdempotencyRecord | None:
+    """Atomically insert a `status_code=NULL` placeholder — "I'm handling
+    this key now". Returns the new row on success, or None if a row
+    already exists (caller should inspect it: still processing, a replay,
+    or a conflicting body).
+    """
+    try:
+        return BusinessIdempotencyRecord.objects.create(
+            business_id=business_id, key=key, request_hash=request_hash_value,
+            status_code=None, response_body=None,
+            expires_at=timezone.now() + timedelta(hours=TTL_HOURS),
+        )
+    except IntegrityError:
+        return None
+
+
+def finish(record: BusinessIdempotencyRecord, *, status_code: int, response_body) -> None:
+    record.status_code = status_code
+    record.response_body = response_body
+    record.save(update_fields=["status_code", "response_body"])
+
+
+def abandon(record: BusinessIdempotencyRecord) -> None:
+    """The view raised instead of returning a 2xx — release the key so a
+    retry with the same Idempotency-Key isn't permanently stuck at 409.
+    """
+    record.delete()
 
 
 def parse_body(response) -> object:

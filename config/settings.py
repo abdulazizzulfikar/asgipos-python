@@ -133,6 +133,14 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     "EXCEPTION_HANDLER": "apps.core.exceptions.error_envelope_exception_handler",
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
+    # Layered rate limiting (PRD section 9): per-IP on auth endpoints
+    # (opt-in via throttle_classes there), per-business and per-user on
+    # everything else, both using the business's plan limit.
+    "DEFAULT_THROTTLE_CLASSES": (
+        "apps.core.throttling.BusinessRateThrottle",
+        "apps.core.throttling.UserPlanRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {"auth": "20/min"},
 }
 
 SIMPLE_JWT = {
