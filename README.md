@@ -153,7 +153,7 @@ append-only trigger) for that app's tables.
 DB_ROLE=owner pytest        # owner role can create/migrate the test DB; see conftest.py
 ```
 
-`tests/` (97 tests) covers auth (register/login/refresh rotation + reuse
+`tests/` (103 tests) covers auth (register/login/refresh rotation + reuse
 detection), tenant isolation (an app-level check plus a raw-connection test
 that proves Postgres RLS itself — not just application code — rejects
 cross-tenant reads), the full checkout lifecycle (items → split → payment
@@ -170,7 +170,12 @@ redeem → remaining-allowance flow), the `apps.business` profile endpoint
 (view-vs-manage permission split), and the `apps.stock`/commission-rate
 interaction — a line_type-default commission alongside a tracked-product
 stock decrement in the same checkout completion, plus `commission_base`'s
-`allocated_value` vs `list_price` behaviour on package redemption. `tests/
+`allocated_value` vs `list_price` behaviour on package redemption,
+section 8's `checkout_flow` permission switch (a `team_member` gets no
+checkout access under `cashier`, draft-only access without
+complete/payment under `provider_draft`), and section 7's per-member
+extra permission grants (and that granting one revokes any token already
+issued for that member). `tests/
 test_arch_no_stale_querysets.py` is a static regression guard (see below).
 Coverage is deliberately not exhaustive yet — see `docs/ARCHITECTURE.md`
 for what's still missing.

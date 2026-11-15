@@ -285,7 +285,22 @@ driver unchanged.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **Test coverage is still partial** — now 97 tests (fourth pass: tenant
+- **Test coverage is still partial** — now 103 tests (eighth pass: PRD
+  section 8's `checkout_flow` flag — `team_member` gets no checkout access
+  at all under `cashier`, but `checkout.read`/`checkout.draft` without
+  `checkout.complete`/`payment.create` under `provider_draft`; and PRD
+  section 7's per-member extra permission grants via `PUT /v1/members/
+  {id}/permissions`, including that granting bumps `perm_version` and
+  immediately revokes any token already issued for that membership. Not
+  covered by this pass, and still a real gap in the application code
+  itself (not just untested): PRD section 8's ownership rules — a
+  `provider_draft` team member's `checkout.read` is supposed to be
+  restricted to drafts they're assigned to or created, item deletion to
+  items they personally added, and adding an item is supposed to
+  auto-create its own `checkout_item_team_member` row at
+  `share_percent=100`. None of that ownership/auto-split logic exists in
+  `apps.checkout` today — only the role-template permission switch does.
+  Earlier passes — fourth pass: tenant
   isolation, checkout, appointment conflicts, wallet, idempotency,
   attendance, activity-log retention, observability; fifth pass: records +
   EXIF-stripped attachments, reminders, expense (void/immutability/summary
