@@ -153,7 +153,7 @@ append-only trigger) for that app's tables.
 DB_ROLE=owner pytest        # owner role can create/migrate the test DB; see conftest.py
 ```
 
-`tests/` (77 tests) covers auth (register/login/refresh rotation + reuse
+`tests/` (90 tests) covers auth (register/login/refresh rotation + reuse
 detection), tenant isolation (an app-level check plus a raw-connection test
 that proves Postgres RLS itself — not just application code — rejects
 cross-tenant reads), the full checkout lifecycle (items → split → payment
@@ -163,10 +163,13 @@ rules, all three `Idempotency-Key` outcomes, attendance session caps,
 activity-log retention, observability (`/metrics`, `X-Request-ID`), CSV
 import, service records + EXIF-stripped attachments + signed URLs,
 reminders, expense immutability/void/summary, catalog package-component
-type-guards, and team/member management (invite, permissions, owner
-protection). `tests/test_arch_no_stale_querysets.py` is a static regression
-guard (see below). Coverage is deliberately not exhaustive yet — see
-`docs/ARCHITECTURE.md` for what's still missing.
+type-guards, team/member management (invite, permissions, owner
+protection), the S3 storage driver, and every `apps.report` query
+(including the PRD's deposit worked example and a full deferred-package
+purchase → redeem → remaining-allowance flow). `tests/
+test_arch_no_stale_querysets.py` is a static regression guard (see below).
+Coverage is deliberately not exhaustive yet — see `docs/ARCHITECTURE.md`
+for what's still missing.
 
 Writing this suite caught two real bugs on its first run, both now fixed
 (full writeup in `docs/ARCHITECTURE.md`):

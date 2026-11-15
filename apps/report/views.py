@@ -4,7 +4,7 @@ directly (see README "Module boundaries": report is exempt, and the arch
 test there forbids it from writing).
 """
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Count, Sum
 from django.db.models.functions import TruncDate
@@ -15,6 +15,8 @@ from apps.checkout.models import Checkout, CheckoutItemTeamMember, CheckoutStatu
 from apps.core import access
 from apps.stock.models import MovementType, OutletStock, StockMovement
 from apps.wallet.models import CustomerPackageItem, CustomerWallet
+
+TWOPLACES = Decimal("0.01")
 
 
 class _ReportView(APIView):
@@ -165,7 +167,13 @@ class PerformanceReportView(_ReportView):
             row["service_count"] += 1
 
         return Response({
-            "data": [{**r, "sales_amount": str(r["sales_amount"])} for r in data.values()],
+            # Quantize to money's usual 2 decimal places: `share_percent /
+            # Decimal("100")` otherwise leaves extra precision (e.g.
+            # "200000.000000"), inconsistent with every other report.
+            "data": [
+                {**r, "sales_amount": str(r["sales_amount"].quantize(TWOPLACES, rounding=ROUND_HALF_UP))}
+                for r in data.values()
+            ],
         })
 
 

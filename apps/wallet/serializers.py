@@ -73,3 +73,9 @@ class RedeemSerializer(serializers.Serializer):
     package_item_id = serializers.UUIDField()
     checkout_item_id = serializers.UUIDField()
     quantity = serializers.DecimalField(max_digits=10, decimal_places=2)
+
+
+class PackagePurchaseSerializer(serializers.Serializer):
+    catalog_item_id = serializers.UUIDField()  # a type=package, redemption_mode=deferred CatalogItem
+    checkout_item_id = serializers.UUIDField()  # the checkout_item the package was sold as
+    subject_id = serializers.UUIDField(required=False, allow_null=True)

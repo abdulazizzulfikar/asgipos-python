@@ -1165,6 +1165,36 @@ paths:
       parameters: [{ $ref: "#/components/parameters/PathId" }]
       responses:
         "200": { $ref: "#/components/responses/CustomerPackageList" }
+    post:
+      tags: [Packages]
+      summary: Purchase a `deferred` package. Components (and each one's
+        quantity_total) come from the package's own PackageComponent rows
+        — the same catalog definition `immediate` packages are expanded
+        from at checkout (PRD 5.4).
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [catalog_item_id, checkout_item_id]
+              properties:
+                catalog_item_id:
+                  type: string
+                  format: uuid
+                  description: A type=package, redemption_mode=deferred catalog item
+                checkout_item_id:
+                  type: string
+                  format: uuid
+                  description: The checkout_item the package was sold as
+                subject_id: { type: string, format: uuid, nullable: true }
+      responses:
+        "201":
+          description: Purchased
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/CustomerPackage" } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /v1/checkouts/{id}/package-redemptions:
 

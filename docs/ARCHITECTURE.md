@@ -285,19 +285,34 @@ driver unchanged.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **Test coverage is still partial** — now 81 tests (fourth pass: tenant
+- **Test coverage is still partial** — now 90 tests (fourth pass: tenant
   isolation, checkout, appointment conflicts, wallet, idempotency,
   attendance, activity-log retention, observability; fifth pass: records +
   EXIF-stripped attachments, reminders, expense (void/immutability/summary
   split), CSV import (dry-run, errors, re-import skip, subject linking),
   catalog (package component type-guards), team/member management,
-  S3-compatible storage driver against a mocked bucket). Still
-  missing: `apps.business` profile updates, `apps.stock`'s commission-rate
-  interaction edge cases, package (deferred) purchase/redemption, and most
-  of `apps.report`'s other queries (sales/cash/commissions/performance/
-  open-deposits/voids-refunds) beyond the one (`/reports/wallet`) now
-  covered. Found one more pre-existing inconsistency while writing these:
-  `apps.catalog.serializers`' `validate()` methods raise DRF's own
-  `serializers.ValidationError` (400) instead of the `apps.core.apperr.
-  ValidationFailed` (422) convention used for domain checks elsewhere —
-  noted in `tests/test_catalog.py`, not yet reconciled project-wide.
+  S3-compatible storage driver against a mocked bucket; sixth pass: every
+  remaining `apps.report` query — sales, cash (PRD 10's DP worked example),
+  open-deposits, commissions (void-exclusion), performance, voids-refunds,
+  and deferred-package purchase/redeem/remaining-allowance). Still missing:
+  `apps.business` profile updates and `apps.stock`'s commission-rate
+  interaction edge cases. Found two more issues while writing the sixth
+  pass, both fixed:
+  1. There was no HTTP endpoint to purchase a `deferred` package — only
+     `apps.wallet.services.purchase_deferred_package()` existed, never
+     wired to a view, so `/v1/customers/{id}/packages` and package
+     redemption were unreachable through the real API. Added `POST
+     /v1/customers/{id}/packages` (merged into the existing
+     `CustomerPackageListCreateView`); its components come from the
+     package's own `PackageComponent` rows, the same catalog definition
+     `immediate` packages are expanded from at checkout.
+  2. `PerformanceReportView`'s `sales_amount` came out as e.g.
+     `"200000.000000"` instead of `"200000.00"` — the `share_percent /
+     Decimal("100")` division left extra precision that every other
+     report's DB-level `NUMERIC(12,2)` aggregation doesn't have. Fixed by
+     quantizing to 2 decimal places before serializing.
+  Also found one more pre-existing inconsistency: `apps.catalog.
+  serializers`' `validate()` methods raise DRF's own `serializers.
+  ValidationError` (400) instead of the `apps.core.apperr.ValidationFailed`
+  (422) convention used for domain checks elsewhere — noted in
+  `tests/test_catalog.py`, not yet reconciled project-wide.
