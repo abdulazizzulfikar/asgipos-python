@@ -7,7 +7,7 @@ Action/Query split.
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.core.apperr import Conflict, ValidationFailed
@@ -73,6 +73,64 @@ def remove_item(checkout: Checkout, item: CheckoutItem) -> None:
     require_draft(checkout)
     item.delete()
     recompute_totals(checkout)
+
+
+def _team_member_id_for(business_user) -> int | None:
+    from apps.team.models import TeamMember
+
+    return TeamMember.objects.filter(business_user=business_user).values_list("id", flat=True).first()
+
+
+def is_owned_by_team_member(checkout: Checkout, business_user) -> bool:
+    """PRD section 8: a `provider_draft` team member's draft is "theirs" if
+    they created it, or they're assigned (via `appointment_item_team_member`)
+    to the appointment it's linked to.
+    """
+    if checkout.created_by_id == business_user.id:
+        return True
+    if checkout.appointment_id is None:
+        return False
+
+    team_member_id = _team_member_id_for(business_user)
+    if team_member_id is None:
+        return False
+
+    from apps.appointment.models import AppointmentItemTeamMember
+
+    return AppointmentItemTeamMember.objects.filter(
+        appointment_item__appointment_id=checkout.appointment_id, team_member_id=team_member_id,
+    ).exists()
+
+
+def scope_to_own_drafts(queryset, business_user):
+    """Same ownership test as `is_owned_by_team_member`, applied to a
+    `Checkout` queryset (for listing).
+    """
+    team_member_id = _team_member_id_for(business_user)
+    from apps.appointment.models import AppointmentItemTeamMember
+
+    appointment_ids = (
+        AppointmentItemTeamMember.objects.filter(team_member_id=team_member_id)
+        .values_list("appointment_item__appointment_id", flat=True)
+        if team_member_id is not None else []
+    )
+    return queryset.filter(Q(created_by=business_user) | Q(appointment_id__in=list(appointment_ids)))
+
+
+def auto_assign_team_member(item: CheckoutItem, business_user) -> None:
+    """PRD section 8: an item a team member adds themselves automatically
+    gets its own `checkout_item_team_member` row at 100% — the cashier can
+    still change the split before completion.
+    """
+    from apps.team.models import TeamMember
+
+    team_member = TeamMember.objects.filter(business_user=business_user).first()
+    if team_member is None:
+        return
+    CheckoutItemTeamMember.objects.get_or_create(
+        checkout_item=item, team_member=team_member,
+        defaults={"business": item.business, "outlet": item.outlet, "share_percent": Decimal("100")},
+    )
 
 
 @transaction.atomic

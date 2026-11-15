@@ -77,6 +77,48 @@ token → entitlement status → module-in-plan → permission (role ∪
 scope (`TenantQuerySet.outlet_scoped()`, not yet used by any view — wire it
 in once an outlet-scoped module, e.g. `appointment`, exists).
 
+## Checkout flow ownership (PRD section 8)
+
+`business.checkout_flow` switches a `team_member`'s *role-template*
+permissions (`apps.core.access.role_permissions`): none at all under
+`cashier`, `checkout.read`/`checkout.draft` (never `checkout.complete` or
+`payment.create`) under `provider_draft`. That's a static permission
+check — PRD section 8 also has a second, *data-dependent* layer that the
+PRD deliberately keeps out of `Guarded` ("Aturan kepemilikan dan alur
+adalah aturan domain di dalam Action, karena bergantung pada data"),
+implemented in `apps.checkout.services`/`apps.checkout.views` instead:
+
+- A draft is "theirs" (`services.is_owned_by_team_member`) if they created
+  it, or they're assigned via `appointment_item_team_member` to the
+  appointment it's linked to. `CheckoutListCreateView`/`CheckoutDetailView`
+  apply the same test as a queryset filter (`services.scope_to_own_drafts`)
+  for `GET`, and every item/transition/payment endpoint shares one lookup
+  (`_get_checkout`) that applies it too — a team member reaching for
+  someone else's draft gets the same 404 as a checkout outside their
+  outlet, not a 403, so existence isn't leaked either way.
+- Deleting an item is stricter still: a team member may only delete an
+  item *they personally added* (`item.created_by`), even on a draft
+  that's otherwise theirs.
+- Commission splits (`PUT .../team-members`) stay cashier/manager-only in
+  both `checkout_flow` values — a team member gets `403 PermissionDenied`
+  regardless of ownership.
+- An item a team member adds themselves auto-creates its own
+  `checkout_item_team_member` row at `share_percent=100`
+  (`services.auto_assign_team_member`); the cashier can still change the
+  split before completion, same as any other item.
+- Every item add/delete by a team member is recorded to `activity_log`
+  (`checkout_item.create_by_team_member` / `checkout_item.
+  delete_by_team_member`) — the PRD calls this out specifically for
+  team-member actions; other roles' item writes aren't logged (no PRD
+  requirement to).
+
+One related piece the public API still can't do: there's no way to link
+a `Checkout` to an `Appointment` at creation time (`CheckoutSerializer`
+has no `appointment_id` field), so the "assigned via appointment" half of
+the ownership test above is implemented correctly but currently
+unreachable through the API — only the "they created it" half ever
+fires today.
+
 ## Public API contract
 
 Every id in the HTTP API is the row's `uuid` (v7, `apps.core.uuid7`); the
@@ -285,21 +327,15 @@ driver unchanged.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **Test coverage is still partial** — now 103 tests (eighth pass: PRD
+- **Test coverage is still partial** — now 108 tests (eighth pass: PRD
   section 8's `checkout_flow` flag — `team_member` gets no checkout access
   at all under `cashier`, but `checkout.read`/`checkout.draft` without
   `checkout.complete`/`payment.create` under `provider_draft`; and PRD
   section 7's per-member extra permission grants via `PUT /v1/members/
   {id}/permissions`, including that granting bumps `perm_version` and
-  immediately revokes any token already issued for that membership. Not
-  covered by this pass, and still a real gap in the application code
-  itself (not just untested): PRD section 8's ownership rules — a
-  `provider_draft` team member's `checkout.read` is supposed to be
-  restricted to drafts they're assigned to or created, item deletion to
-  items they personally added, and adding an item is supposed to
-  auto-create its own `checkout_item_team_member` row at
-  `share_percent=100`. None of that ownership/auto-split logic exists in
-  `apps.checkout` today — only the role-template permission switch does.
+  immediately revokes any token already issued for that membership; ninth
+  pass: PRD section 8's ownership rules, which the eighth pass had found
+  entirely unimplemented and are now built — see below).
   Earlier passes — fourth pass: tenant
   isolation, checkout, appointment conflicts, wallet, idempotency,
   attendance, activity-log retention, observability; fifth pass: records +

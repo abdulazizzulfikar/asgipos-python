@@ -5,7 +5,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core import access
-from apps.core.apperr import NotFound, ValidationFailed
+from apps.core.apperr import NotFound, PermissionDenied, ValidationFailed
+from apps.member.models import Role
 
 from . import services
 from .models import BusinessPaymentMethod, Checkout, CheckoutItem, CheckoutStatus, Payment
@@ -28,11 +29,23 @@ class _CheckoutReadWriteMixin:
         return super().get_permissions()
 
 
+def _team_member_scoped(request, queryset):
+    """PRD section 8: under `provider_draft`, a `team_member`'s
+    `checkout.read`/`checkout.draft` only reach their own drafts (created by
+    them, or on an appointment they're assigned to) — every other role sees
+    the whole outlet-scoped queryset unchanged.
+    """
+    bu = request.business_user
+    if bu.role != Role.TEAM_MEMBER:
+        return queryset
+    return services.scope_to_own_drafts(queryset, bu)
+
+
 class CheckoutListCreateView(_CheckoutReadWriteMixin, ListCreateAPIView):
     serializer_class = CheckoutSerializer
 
     def get_queryset(self):
-        return Checkout.objects.all().outlet_scoped().order_by("-id")
+        return _team_member_scoped(self.request, Checkout.objects.all().outlet_scoped().order_by("-id"))
 
     def perform_create(self, serializer):
         serializer.save(business=self.request.business_user.business, created_by=self.request.business_user)
@@ -44,14 +57,24 @@ class CheckoutDetailView(_CheckoutReadWriteMixin, RetrieveAPIView):
     lookup_url_kwarg = "id"
 
     def get_queryset(self):
-        return Checkout.objects.all().outlet_scoped()
+        return _team_member_scoped(self.request, Checkout.objects.all().outlet_scoped())
 
 
 def _get_checkout(request, id):
     try:
-        return Checkout.objects.outlet_scoped().get(uuid=id)
+        checkout = Checkout.objects.outlet_scoped().get(uuid=id)
     except Checkout.DoesNotExist as exc:
         raise NotFound("checkout not found") from exc
+    # Same ownership test as the list/retrieve views, applied here since
+    # every item/transition/payment endpoint shares this lookup — a
+    # team_member reaching for a draft that isn't theirs sees the same
+    # 404 as a checkout outside their outlet, not a 403 (PRD: ownership is
+    # a domain rule, not a Meta permission, so it doesn't reveal existence).
+    if request.business_user.role == Role.TEAM_MEMBER and not services.is_owned_by_team_member(
+        checkout, request.business_user
+    ):
+        raise NotFound("checkout not found")
+    return checkout
 
 
 class CheckoutItemListCreateView(APIView):
@@ -73,6 +96,14 @@ class CheckoutItemListCreateView(APIView):
             discount_amount=data.get("discount_amount") or 0, tax_amount=data.get("tax_amount") or 0,
             subject=data.get("subject"), created_by=request.business_user,
         )
+
+        if request.business_user.role == Role.TEAM_MEMBER:
+            services.auto_assign_team_member(item, request.business_user)
+
+            from apps.audit.helpers import log_write
+
+            log_write(request, item, "checkout_item.create_by_team_member")
+
         return Response(CheckoutItemSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
@@ -86,6 +117,21 @@ class CheckoutItemDetailView(APIView):
             item = CheckoutItem.objects.get(uuid=item_id, checkout=checkout)
         except CheckoutItem.DoesNotExist as exc:
             raise NotFound("checkout item not found") from exc
+
+        bu = request.business_user
+        if bu.role == Role.TEAM_MEMBER:
+            # "Menghapus item draft: team member untuk item yang ia
+            # tambahkan sendiri" — stricter than the checkout-level
+            # ownership check above, which would let them delete a
+            # teammate's item on a draft they merely share via the
+            # appointment.
+            if item.created_by_id != bu.id:
+                raise NotFound("checkout item not found")
+
+            from apps.audit.helpers import log_write
+
+            log_write(request, item, "checkout_item.delete_by_team_member")
+
         services.remove_item(checkout, item)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -96,6 +142,11 @@ class CheckoutItemTeamMembersView(APIView):
 
     def put(self, request, id, item_id):
         from apps.team.models import TeamMember
+
+        if request.business_user.role == Role.TEAM_MEMBER:
+            # PRD 8's "Siapa boleh apa": commission splits stay
+            # cashier/manager-only in both checkout_flow values.
+            raise PermissionDenied("team members cannot set commission splits")
 
         checkout = _get_checkout(request, id)
         try:
