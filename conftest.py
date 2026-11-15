@@ -19,6 +19,11 @@ from django.db import connection
 def django_db_setup(django_db_setup, django_db_blocker):
     with django_db_blocker.unblock():
         with connection.cursor() as cursor:
+            # Local Postgres has, more than once, come up with asgipos_app's
+            # password not matching settings.py's (e.g. after a cluster
+            # reset) — reasserting it here makes that self-healing instead
+            # of a recurring manual `ALTER ROLE` fix.
+            cursor.execute("ALTER ROLE asgipos_app WITH PASSWORD 'apppass';")
             cursor.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO asgipos_app;")
             cursor.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO asgipos_app;")
     yield

@@ -285,7 +285,7 @@ driver unchanged.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **Test coverage is still partial** — now 90 tests (fourth pass: tenant
+- **Test coverage is still partial** — now 97 tests (fourth pass: tenant
   isolation, checkout, appointment conflicts, wallet, idempotency,
   attendance, activity-log retention, observability; fifth pass: records +
   EXIF-stripped attachments, reminders, expense (void/immutability/summary
@@ -294,10 +294,14 @@ driver unchanged.
   S3-compatible storage driver against a mocked bucket; sixth pass: every
   remaining `apps.report` query — sales, cash (PRD 10's DP worked example),
   open-deposits, commissions (void-exclusion), performance, voids-refunds,
-  and deferred-package purchase/redeem/remaining-allowance). Still missing:
-  `apps.business` profile updates and `apps.stock`'s commission-rate
-  interaction edge cases. Found two more issues while writing the sixth
-  pass, both fixed:
+  and deferred-package purchase/redeem/remaining-allowance; seventh pass:
+  `apps.business` profile GET/PATCH (view-vs-manage permission split,
+  checkout_flow/commission_base persistence) and the `apps.stock`/
+  commission-rate interaction — a line_type-default commission computed
+  correctly alongside a tracked-product stock decrement in the same
+  `complete_checkout()` transaction, plus `business.commission_base`'s
+  `allocated_value` vs `list_price` behaviour on a package-redemption
+  line). Found two more issues while writing the sixth pass, both fixed:
   1. There was no HTTP endpoint to purchase a `deferred` package — only
      `apps.wallet.services.purchase_deferred_package()` existed, never
      wired to a view, so `/v1/customers/{id}/packages` and package
@@ -316,3 +320,15 @@ driver unchanged.
   ValidationError` (400) instead of the `apps.core.apperr.ValidationFailed`
   (422) convention used for domain checks elsewhere — noted in
   `tests/test_catalog.py`, not yet reconciled project-wide.
+  Found one real bug while writing the seventh pass, fixed: `business.
+  commission_base` (`list_price` default / `allocated_value`) was modeled
+  on the `Business` model and exposed through the profile API, but nothing
+  in `apps.checkout.services.complete_checkout()` ever read it — every
+  line's commission was based on `unit_price` regardless of the setting,
+  so `allocated_value` businesses got zero commission on every
+  package-redemption line (its `unit_price` is 0; the customer already
+  paid when they bought the package). Added `_commission_unit_price()`,
+  which looks up the redeemed package item's `allocated_unit_value`
+  (PRD 5.4) when `commission_base=allocated_value`, falling back to
+  `unit_price` for every non-redemption line and for the `list_price`
+  default — see `tests/test_commission_base.py`.

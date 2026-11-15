@@ -57,10 +57,23 @@ def test_raw_sql_as_the_restricted_role_cannot_see_another_businesss_rows(test_d
     outlet_b = Outlet.all_objects.create(business=biz_b, name="Outlet B")
 
     db_settings = settings.DATABASES["default"]
-    conn = psycopg.connect(
-        host=db_settings["HOST"], port=db_settings["PORT"], dbname=test_db_name,
-        user="asgipos_app", password="apppass",
-    )
+    try:
+        conn = psycopg.connect(
+            host=db_settings["HOST"], port=db_settings["PORT"], dbname=test_db_name,
+            user="asgipos_app", password="apppass",
+        )
+    except psycopg.OperationalError:
+        # Local Postgres has, more than once, reset asgipos_app's password
+        # mid-session (an environment quirk, not an app bug) — reassert it
+        # via the owner connection and retry once before giving up.
+        from django.db import connection as owner_connection
+
+        with owner_connection.cursor() as cur:
+            cur.execute("ALTER ROLE asgipos_app WITH PASSWORD 'apppass';")
+        conn = psycopg.connect(
+            host=db_settings["HOST"], port=db_settings["PORT"], dbname=test_db_name,
+            user="asgipos_app", password="apppass",
+        )
     try:
         with conn.cursor() as cur:
             cur.execute("BEGIN")

@@ -173,6 +173,35 @@ def _commission_rate_percent(team_member_id: int, catalog_item_id: int | None, l
     return rate if rate is not None else Decimal("0")
 
 
+def _commission_unit_price(business, item: CheckoutItem) -> Decimal:
+    """`business.commission_base` (README: "commission base of a consumed
+    deferred package") decides what price a line's commission is based
+    on. A checkout_item created by redeeming a deferred package carries
+    its own `unit_price` — typically 0, since the customer already paid
+    when they *bought* the package, not now — so `list_price` (the
+    default) would always earn zero commission on redemption lines.
+    `allocated_value` instead uses that component's slice of the original
+    package price (PRD 5.4's `allocated_unit_value`), computed once at
+    purchase time via `apps.wallet.services.allocate_component_values`.
+    Lines that aren't a redemption (the common case) are unaffected
+    either way: `unit_price` is what they were actually sold for.
+    """
+    from apps.business.models import CommissionBase
+    from apps.wallet.models import CustomerPackageRedemption
+
+    if business.commission_base != CommissionBase.ALLOCATED_VALUE:
+        return item.unit_price
+
+    redemption = (
+        CustomerPackageRedemption.objects.filter(checkout_item=item)
+        .select_related("customer_package_item")
+        .first()
+    )
+    if redemption is None:
+        return item.unit_price
+    return redemption.customer_package_item.allocated_unit_value
+
+
 @transaction.atomic
 def complete_checkout(checkout: Checkout, *, completed_by=None) -> Checkout:
     if checkout.status not in (CheckoutStatus.DRAFT, CheckoutStatus.PENDING_PAYMENT):
@@ -207,8 +236,9 @@ def complete_checkout(checkout: Checkout, *, completed_by=None) -> Checkout:
         "checkout_item"
     ):
         item = citm.checkout_item
+        unit_price = _commission_unit_price(checkout.business, item)
         sales_amount = _q2(
-            (item.quantity * item.unit_price - item.discount_amount) * citm.share_percent / Decimal("100")
+            (item.quantity * unit_price - item.discount_amount) * citm.share_percent / Decimal("100")
         )
         rate_percent = _commission_rate_percent(citm.team_member_id, item.catalog_item_id, item.line_type)
         amount = _q2(sales_amount * rate_percent / Decimal("100"))
