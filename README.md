@@ -190,7 +190,10 @@ otherwise hide every row:
 DB_ROLE=owner python manage.py auto_close_attendance
 
 # daily: anonymise service records past their 60-month retention (PRD 15.6)
-DB_ROLE=owner python manage.py retention_sweep            # --dry-run to preview
+DB_ROLE=owner python manage.py retention_sweep             # --dry-run to preview
+
+# daily: delete activity_log rows past the 12-month retention (PRD 5.9)
+DB_ROLE=owner python manage.py activity_log_retention      # --dry-run to preview
 ```
 
 Attendance auto-close also runs inline at clock-in, clock-out, and when the

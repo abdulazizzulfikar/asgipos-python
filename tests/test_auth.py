@@ -55,7 +55,7 @@ def test_me_reports_owner_role_and_full_permissions(api, business):
     assert data["outlets_restricted"] is False
 
 
-@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+@pytest.mark.django_db(transaction=True)
 def test_refresh_rotation_and_reuse_detection(api):
     """`transaction=True`: the fix for this (apps.core.auth_service.
     _revoke_family_immediately) specifically works by committing on a

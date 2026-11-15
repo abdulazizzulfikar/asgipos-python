@@ -31,7 +31,7 @@ def test_outlet_list_is_scoped_to_the_caller_business(api):
     assert outlets_a[0]["id"] != outlets_b[0]["id"]
 
 
-@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+@pytest.mark.django_db(transaction=True)
 def test_raw_sql_as_the_restricted_role_cannot_see_another_businesss_rows(test_db_name):
     """Connects directly as `asgipos_app` (no Django ORM involved) to the
     live test database, proving RLS itself — not TenantManager — is what's

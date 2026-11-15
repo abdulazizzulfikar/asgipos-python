@@ -215,13 +215,20 @@ surfaced two genuine bugs, now fixed:
    fixture would have hidden this bug too, the same way `DB_ROLE=owner`
    hid bug 1).
 
+## Activity-log retention (PRD 5.9)
+
+`python manage.py activity_log_retention` (needs `DB_ROLE=owner`): deletes
+`activity_log` rows past the 12-month retention window. asgipos-go
+partitions the table monthly and drops old partitions (a DDL op that never
+touches the `ledger_immutable` trigger); without partitioning here, the
+command instead briefly `ALTER TABLE ... DISABLE/ENABLE TRIGGER`s around a
+single `DELETE` statement — the one deliberate, narrow exception to
+"ledger rows are never deleted." `--dry-run` to preview, `--months` to
+override the window. Add to the cron table in README.md alongside the
+other two jobs.
+
 ## What's still not built
 
-- **Activity-log partitioning** — asgipos-go partitions `activity_log`
-  monthly for its 12-month retention job (PRD 5.9); here it's a single
-  table, so retention would need a periodic `DELETE WHERE created_at <
-  cutoff` job instead of `DROP PARTITION`. No such delete job exists yet
-  (only the two commands above).
 - **Observability/metrics** (Prometheus-style `/metrics`, structured
   request logging with `request_id`) — only `/health` and `/ready` exist.
 - **A real job queue** — the two management commands above are meant to be

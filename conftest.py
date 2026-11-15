@@ -25,6 +25,24 @@ def django_db_setup(django_db_setup, django_db_blocker):
 
 
 @pytest.fixture(autouse=True)
+def _ensure_reference_data(db):
+    """Re-seeds Country/BusinessCategory/PaymentMethod if a prior
+    `transaction=True` test truncated them.
+
+    Deliberately NOT using pytest-django's `serialized_rollback=True` to
+    solve this instead: running more than one `serialized_rollback=True`
+    test in the same session is a documented Django footgun (restoring
+    serialized data race with ContentType's cache, producing a spurious
+    `django_content_type` unique-constraint error) — hit while adding the
+    second `transaction=True` test here. Idempotent re-seeding sidesteps it
+    entirely.
+    """
+    from apps.core.seed import seed
+
+    seed()
+
+
+@pytest.fixture(autouse=True)
 def _clear_throttle_cache():
     """Rate-limit counters (apps.core.throttling) live in the default
     cache, keyed partly by the test client's fixed IP (127.0.0.1) — without
