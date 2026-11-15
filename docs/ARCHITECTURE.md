@@ -265,8 +265,18 @@ other two jobs.
   configured, same behaviour as the Go server.
 - **S3-compatible storage driver** — only the `local` driver (signed URLs via
   HMAC, file on disk under `STORAGE_DIR`) exists.
-- **Test coverage is still partial** — the suite added in the fourth pass
-  covers the highest-value flows (tenant isolation, checkout, appointment
-  conflicts, wallet, idempotency, attendance) but not every module (e.g.
-  no tests yet for records/attachments, reminders, expense summary, CSV
-  import edge cases, or the report queries' actual numbers).
+- **Test coverage is still partial** — now 77 tests (fourth pass: tenant
+  isolation, checkout, appointment conflicts, wallet, idempotency,
+  attendance, activity-log retention, observability; fifth pass: records +
+  EXIF-stripped attachments, reminders, expense (void/immutability/summary
+  split), CSV import (dry-run, errors, re-import skip, subject linking),
+  catalog (package component type-guards), team/member management). Still
+  missing: `apps.business` profile updates, `apps.stock`'s commission-rate
+  interaction edge cases, package (deferred) purchase/redemption, and most
+  of `apps.report`'s other queries (sales/cash/commissions/performance/
+  open-deposits/voids-refunds) beyond the one (`/reports/wallet`) now
+  covered. Found one more pre-existing inconsistency while writing these:
+  `apps.catalog.serializers`' `validate()` methods raise DRF's own
+  `serializers.ValidationError` (400) instead of the `apps.core.apperr.
+  ValidationFailed` (422) convention used for domain checks elsewhere —
+  noted in `tests/test_catalog.py`, not yet reconciled project-wide.
