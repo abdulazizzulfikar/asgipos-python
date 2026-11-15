@@ -1,0 +1,2716 @@
+openapi: 3.0.3
+info:
+  title: Service POS & Booking API (Django)
+  version: "1.0.0"
+  description: >-
+    Multi-tenant backend for POS and booking (vet clinic pilot first; salon,
+    carwash, workshop later). Django + DRF + PostgreSQL. This is the
+    hand-written source of truth for the HTTP contract — the Django views
+    under apps/*/views.py implement exactly this (see docs/ARCHITECTURE.md
+    for the module map). Mirrors asgipos-go's spec-first convention: change
+    this file first when adding or changing an endpoint.
+
+    Every id the API accepts or returns is a UUIDv7; internal integer
+    primary keys never leave the database. Enums are transmitted as their
+    lower-case string name, never as the underlying SMALLINT. Errors always
+    use the envelope in `#/components/schemas/Error`. Cross-tenant or
+    cross-outlet access to a resource is a 404, never 403 (PRD section 7).
+
+servers:
+  - url: /
+    description: Every path below is written out in full (including the
+      /v1 prefix) — /health and /ready are the only two outside it.
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Me
+  - name: Business
+  - name: Outlets
+  - name: Members
+  - name: Customers
+  - name: Imports
+  - name: Catalog
+  - name: Team
+  - name: Appointments
+  - name: Checkouts
+  - name: Payments
+  - name: Wallet
+  - name: Packages
+  - name: Stock
+  - name: Records
+  - name: Reminders
+  - name: Expenses
+  - name: Attendance
+  - name: Activity
+  - name: Reports
+  - name: Files
+  - name: Health
+
+paths:
+  /health:
+
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { status: { type: string, example: ok } }
+
+  /ready:
+
+    get:
+      tags: [Health]
+      summary: Readiness probe (DB reachable)
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { status: { type: string, example: ready } }
+        "503":
+          description: Database unreachable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { status: { type: string }, detail: { type: string } }
+
+  /v1/auth/register:
+
+    post:
+      tags: [Auth]
+      summary: Self-service signup — creates the business, its first outlet,
+        a trial entitlement, and the caller as `owner`
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Business and owner account created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenPairWithBusiness" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/auth/login:
+
+    post:
+      tags: [Auth]
+      summary: Log in, optionally selecting a business directly
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Tokens for the resolved membership
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenPairWithBusiness" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/auth/refresh:
+
+    post:
+      tags: [Auth]
+      summary: Rotate a refresh token (reuse of an already-rotated token
+        revokes the whole family)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+      responses:
+        "200":
+          description: New token pair
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenPair" }
+        "403":
+          description: Token was reused after rotation — the whole session
+            family has been revoked
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Error" } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/auth/logout:
+
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+      responses:
+        "204": { description: Revoked }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/auth/change-password:
+
+    post:
+      tags: [Auth]
+      summary: Change the authenticated user's password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password]
+              properties:
+                old_password: { type: string, writeOnly: true }
+                new_password: { type: string, minLength: 8, writeOnly: true }
+      responses:
+        "204": { description: Changed }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/auth/switch-business/{business_id}:
+
+    post:
+      tags: [Auth]
+      summary: Issue a fresh token pair for another business the caller is
+        an active member of
+      parameters:
+        - { name: business_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Tokens for the new business
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenPairWithBusiness" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/me:
+
+    get:
+      tags: [Me]
+      summary: Who am I — role, outlets, effective permissions, and every
+        business I belong to
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+
+  /v1/business:
+
+    get:
+      tags: [Business]
+      summary: Current business profile
+      responses:
+        "200":
+          description: Business
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Business" }
+    patch:
+      tags: [Business]
+      summary: Update business profile, checkout_flow, or commission_base
+        (requires `business.manage`)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BusinessUpdate" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Business" }
+        "403": { $ref: "#/components/responses/PermissionDenied" }
+
+  /v1/outlets:
+
+    get:
+      tags: [Outlets]
+      summary: List outlets
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/OutletList" }
+    post:
+      tags: [Outlets]
+      summary: Create an outlet (requires `outlet.manage`; blocked by the
+        plan's max_outlets limit)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutletWrite" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Outlet" } }
+        "403": { $ref: "#/components/responses/LimitExceeded" }
+
+  /v1/outlets/{id}:
+
+    get:
+      tags: [Outlets]
+      summary: Get an outlet
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Outlet, content: { application/json: { schema: { $ref: "#/components/schemas/Outlet" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Outlets]
+      summary: Update an outlet
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/OutletWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Outlet" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Outlets]
+      summary: Soft-delete an outlet
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/members:
+
+    get:
+      tags: [Members]
+      summary: List members of the current business
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/MemberList" }
+    post:
+      tags: [Members]
+      summary: Invite a member (creates the user if the email doesn't exist
+        yet; requires `user.manage`)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/InviteMemberRequest" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/members/{id}:
+
+    get:
+      tags: [Members]
+      summary: Get a member
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Member, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Members]
+      summary: Update role/status/outlet restrictions (never the owner, never
+        yourself; bumps perm_version — old tokens stop working immediately)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/MemberUpdate" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "403": { $ref: "#/components/responses/PermissionDenied" }
+
+  /v1/members/{id}/permissions:
+
+    put:
+      tags: [Members]
+      summary: Replace a member's extra permission grants (on top of their
+        role template)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [codes]
+              properties:
+                codes:
+                  type: array
+                  items: { type: string, example: payment.refund }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/imports/customers:
+
+    post:
+      tags: [Imports]
+      summary: Import customers.csv (owner/manager only — `import.run`).
+        `dry_run=true` validates only; otherwise imports in one transaction.
+        Rows whose external_ref already exists are skipped (safe to repeat).
+      parameters:
+        - name: outlet_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: dry_run
+          in: query
+          schema: { type: boolean, default: false }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties: { file: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Import result (validation errors if any, else created/skipped counts)
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/ImportResult" } }
+
+  /v1/imports/customers/template:
+
+    get:
+      tags: [Imports]
+      summary: Download the customers.csv template
+      responses:
+        "200": { description: CSV template, content: { text/csv: { schema: { type: string } } } }
+
+  /v1/imports/subjects:
+
+    post:
+      tags: [Imports]
+      summary: Import subjects.csv (customer_external_ref must already exist
+        in the database — run after /imports/customers)
+      parameters:
+        - name: dry_run
+          in: query
+          schema: { type: boolean, default: false }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties: { file: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Import result
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/ImportResult" } }
+
+  /v1/imports/subjects/template:
+
+    get:
+      tags: [Imports]
+      summary: Download the subjects.csv template
+      responses:
+        "200": { description: CSV template, content: { text/csv: { schema: { type: string } } } }
+
+  /v1/customers:
+
+    get:
+      tags: [Customers]
+      summary: List customers
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/CustomerList" }
+    post:
+      tags: [Customers]
+      summary: Create a customer
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CustomerWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } } }
+
+  /v1/customers/{id}:
+
+    get:
+      tags: [Customers]
+      summary: Get a customer
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Customer, content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Customers]
+      summary: Update a customer
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CustomerWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } } }
+    delete:
+      tags: [Customers]
+      summary: Soft-delete a customer
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/customers/{id}/anonymize:
+
+    post:
+      tags: [Customers]
+      summary: Data-subject deletion request — redacts PII; records still
+        under mandatory retention are kept and reported with a reason (PRD
+        9/15.6)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200":
+          description: Anonymization result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  anonymized: { type: boolean }
+                  retained:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        category: { type: string }
+                        count: { type: integer }
+                        reason_code: { type: string }
+                        reason: { type: string }
+
+  /v1/customers/{id}/export:
+
+    get:
+      tags: [Customers]
+      summary: Data-subject access request — full export of a customer and
+        their subjects (requires `customer.export`)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200":
+          description: Export
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customer: { $ref: "#/components/schemas/Customer" }
+                  subjects:
+                    type: array
+                    items: { $ref: "#/components/schemas/Subject" }
+
+  /v1/customers/{customer_id}/subjects:
+
+    get:
+      tags: [Customers]
+      summary: List a customer's subjects (pets/vehicles/etc.)
+      parameters: [{ name: customer_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { $ref: "#/components/responses/SubjectList" }
+    post:
+      tags: [Customers]
+      summary: Add a subject to a customer
+      parameters: [{ name: customer_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/SubjectWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Subject" } } } }
+
+  /v1/subjects/{id}:
+
+    get:
+      tags: [Customers]
+      summary: Get a subject
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Subject, content: { application/json: { schema: { $ref: "#/components/schemas/Subject" } } } }
+    put:
+      tags: [Customers]
+      summary: Update a subject
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/SubjectWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Subject" } } } }
+    delete:
+      tags: [Customers]
+      summary: Soft-delete a subject
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/catalog/items:
+
+    get:
+      tags: [Catalog]
+      summary: List catalog items (service / product / package)
+      parameters:
+        - name: type
+          in: query
+          schema: { type: string, enum: [service, product, package] }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/CatalogItemList" }
+    post:
+      tags: [Catalog]
+      summary: Create a catalog item
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CatalogItemWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
+
+  /v1/catalog/items/{id}:
+
+    get:
+      tags: [Catalog]
+      summary: Get a catalog item
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Item, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
+    put:
+      tags: [Catalog]
+      summary: Update a catalog item
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CatalogItemWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItem" } } } }
+    delete:
+      tags: [Catalog]
+      summary: Soft-delete a catalog item
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/catalog/items/{package_id}/components:
+
+    get:
+      tags: [Catalog]
+      summary: List a package's components
+      parameters: [{ name: package_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { $ref: "#/components/responses/PackageComponentList" }
+    post:
+      tags: [Catalog]
+      summary: Add a component to a package (must itself be type=service
+        or type=product, never another package)
+      parameters: [{ name: package_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/PackageComponentWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/PackageComponent" } } } }
+
+  /v1/catalog/components/{id}:
+
+    get:
+      tags: [Catalog]
+      summary: Get a package component
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Component, content: { application/json: { schema: { $ref: "#/components/schemas/PackageComponent" } } } }
+    put:
+      tags: [Catalog]
+      summary: Update a package component
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/PackageComponentWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/PackageComponent" } } } }
+    delete:
+      tags: [Catalog]
+      summary: Remove a package component
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/team/members:
+
+    get:
+      tags: [Team]
+      summary: List team members
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/TeamMemberList" }
+    post:
+      tags: [Team]
+      summary: Create a team member (blocked by the plan's max_team_members
+        limit)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/TeamMemberWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/TeamMember" } } } }
+        "403": { $ref: "#/components/responses/LimitExceeded" }
+
+  /v1/team/members/{id}:
+
+    get:
+      tags: [Team]
+      summary: Get a team member
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Team member, content: { application/json: { schema: { $ref: "#/components/schemas/TeamMember" } } } }
+    put:
+      tags: [Team]
+      summary: Update a team member (including outlet_ids assignment)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/TeamMemberWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/TeamMember" } } } }
+    delete:
+      tags: [Team]
+      summary: Soft-delete a team member
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/team/available:
+
+    get:
+      tags: [Team]
+      summary: List bookable team members available in a time range
+        (excludes anyone with overlapping time off — PRD 15.1)
+      parameters:
+        - { name: start_at, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: end_at, in: query, required: true, schema: { type: string, format: date-time } }
+      responses:
+        "200": { $ref: "#/components/responses/TeamMemberList" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/team/members/{team_member_id}/commission-rates:
+
+    get:
+      tags: [Team]
+      summary: List a team member's commission rate overrides
+      parameters: [{ name: team_member_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { $ref: "#/components/responses/CommissionRateList" }
+    post:
+      tags: [Team]
+      summary: Set a commission rate — exactly one of catalog_item_id or
+        line_type (PRD 5.6)
+      parameters: [{ name: team_member_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CommissionRateWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/CommissionRate" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/commission-rates/{id}:
+
+    get:
+      tags: [Team]
+      summary: Get a commission rate
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Rate, content: { application/json: { schema: { $ref: "#/components/schemas/CommissionRate" } } } }
+    put:
+      tags: [Team]
+      summary: Update a commission rate
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CommissionRateWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/CommissionRate" } } } }
+    delete:
+      tags: [Team]
+      summary: Remove a commission rate
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/team/time-off:
+
+    get:
+      tags: [Team]
+      summary: List time-off entries
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/TimeOffList" }
+    post:
+      tags: [Team]
+      summary: Create time off for one or more team members at once
+        (shared leave). Overlapping appointments are reported, not
+        cancelled — manager moves them manually (PRD 15.1).
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/TimeOffWrite" } }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created:
+                    type: array
+                    items: { $ref: "#/components/schemas/TimeOff" }
+                  affected_appointments:
+                    type: array
+                    items: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/team/time-off/{id}:
+
+    delete:
+      tags: [Team]
+      summary: Soft-delete a time-off entry
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/appointments:
+
+    get:
+      tags: [Appointments]
+      summary: List appointments (outlet-scoped by the caller's token)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/AppointmentList" }
+    post:
+      tags: [Appointments]
+      summary: Create an appointment (header only — add items separately)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/AppointmentWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Appointment" } } } }
+
+  /v1/appointments/{id}:
+
+    get:
+      tags: [Appointments]
+      summary: Get an appointment, with its items and assigned team members
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Appointment, content: { application/json: { schema: { $ref: "#/components/schemas/Appointment" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Appointments]
+      summary: Reschedule/update header fields. Optimistic concurrency via
+        `version` in the body (PRD 15.5) — mismatch is a 409.
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/AppointmentWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Appointment" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/appointments/{id}/status:
+
+    post:
+      tags: [Appointments]
+      summary: Transition status (cancel requires cancel_reason)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/AppointmentStatus" }
+                cancel_reason: { type: string }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Appointment" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/appointments/{appointment_id}/items:
+
+    get:
+      tags: [Appointments]
+      summary: List an appointment's items
+      parameters: [{ name: appointment_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { $ref: "#/components/responses/AppointmentItemList" }
+    post:
+      tags: [Appointments]
+      summary: Add an item with its team member assignments. A schedule
+        clash (EXCLUDE constraint) or an overlapping time-off is a 409
+        (PRD 5.5/15.1).
+      parameters: [{ name: appointment_id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/AppointmentItemWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/AppointmentItem" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/appointments/{appointment_id}/items/{item_id}:
+
+    delete:
+      tags: [Appointments]
+      summary: Remove an appointment item
+      parameters:
+        - { name: appointment_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/checkouts:
+
+    get:
+      tags: [Checkouts]
+      summary: List checkouts (outlet-scoped)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/CheckoutList" }
+    post:
+      tags: [Checkouts]
+      summary: Create a draft checkout
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CheckoutWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+
+  /v1/checkouts/{id}:
+
+    get:
+      tags: [Checkouts]
+      summary: Get a checkout with its items, splits, and totals
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Checkout, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/checkouts/{id}/items:
+
+    post:
+      tags: [Checkouts]
+      summary: Add a line item (only while status=draft)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CheckoutItemWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/CheckoutItem" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/items/{item_id}:
+
+    delete:
+      tags: [Checkouts]
+      summary: Remove a line item (only while status=draft)
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+        - { name: item_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/items/{item_id}/team-members:
+
+    put:
+      tags: [Checkouts]
+      summary: Set the commission split for a line item. share_percent must
+        total exactly 100 (PRD 5.6).
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+        - { name: item_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [splits]
+              properties:
+                splits:
+                  type: array
+                  items:
+                    type: object
+                    required: [team_member_id, share_percent]
+                    properties:
+                      team_member_id: { type: string, format: uuid }
+                      share_percent: { type: string, example: "50.00" }
+                      remark: { type: string }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/CheckoutItem" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/checkouts/{id}/pending:
+
+    post:
+      tags: [Checkouts]
+      summary: Move draft -> pending_payment (locks items until reverted)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/reopen:
+
+    post:
+      tags: [Checkouts]
+      summary: Move pending_payment -> draft
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/complete:
+
+    post:
+      tags: [Checkouts]
+      summary: Complete the checkout. Requires payments to equal the total;
+        assigns a gapless `number`; freezes commission; decrements stock for
+        track_stock products (PRD 5.1/5.6/5.7).
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Completed, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/void:
+
+    post:
+      tags: [Checkouts]
+      summary: Void a checkout. All payments must already be refunded
+        (README "Void requires refunds first"); reverses commission and
+        stock movements if it had been completed.
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [void_reason]
+              properties: { void_reason: { type: string } }
+      responses:
+        "200": { description: Voided, content: { application/json: { schema: { $ref: "#/components/schemas/Checkout" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/checkouts/{id}/payments:
+
+    post:
+      tags: [Payments]
+      summary: Record a payment (or a deposit, if the checkout is still
+        draft/pending_payment — PRD 5.2)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/PaymentWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/payments/{id}/refund:
+
+    post:
+      tags: [Payments]
+      summary: Refund a payment (manager only — `payment.refund`; stored as
+        a new negative-amount row, the original is never edited)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, remark]
+              properties:
+                amount: { type: string, example: "50000.00" }
+                remark: { type: string }
+      responses:
+        "201": { description: Refund recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/payment-methods:
+
+    get:
+      tags: [Payments]
+      summary: List the business's payment method opt-ins
+      responses:
+        "200": { $ref: "#/components/responses/PaymentMethodList" }
+    put:
+      tags: [Payments]
+      summary: Enable/disable a global payment method for this business
+        (requires `business.manage`)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: cash }
+                is_active: { type: boolean, default: true }
+                sort_order: { type: integer, default: 0 }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/BusinessPaymentMethod" } } } }
+
+  /v1/customers/{id}/wallet:
+
+    get:
+      tags: [Wallet]
+      summary: Get a customer's wallet balance and recent entries
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200":
+          description: Wallet
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Wallet"
+                  - type: object
+                    properties:
+                      entries:
+                        type: array
+                        items: { $ref: "#/components/schemas/WalletEntry" }
+
+  /v1/customers/{id}/wallet/topup:
+
+    post:
+      tags: [Wallet]
+      summary: Top up a wallet — must reference a checkout_item where the
+        top-up was sold (PRD 5.3)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, checkout_item_id]
+              properties:
+                amount: { type: string, example: "100000.00" }
+                checkout_item_id: { type: string, format: uuid }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/WalletEntry" } } } }
+
+  /v1/customers/{id}/wallet/adjust:
+
+    post:
+      tags: [Wallet]
+      summary: Manual balance adjustment (remark required; cannot drive the
+        balance negative)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, remark]
+              properties:
+                amount: { type: string, example: "-5000.00" }
+                remark: { type: string }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/WalletEntry" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/customers/{id}/wallet/refund:
+
+    post:
+      tags: [Wallet]
+      summary: Refund from the wallet (remark required)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, remark]
+              properties:
+                amount: { type: string, example: "20000.00" }
+                remark: { type: string }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/WalletEntry" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/customers/{id}/packages:
+
+    get:
+      tags: [Packages]
+      summary: List a customer's deferred packages and remaining allowance
+        per component
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { $ref: "#/components/responses/CustomerPackageList" }
+
+  /v1/checkouts/{id}/package-redemptions:
+
+    post:
+      tags: [Packages]
+      summary: Consume part of a deferred package's allowance against a
+        checkout item (PRD 5.4)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [package_item_id, checkout_item_id, quantity]
+              properties:
+                package_item_id: { type: string, format: uuid }
+                checkout_item_id: { type: string, format: uuid }
+                quantity: { type: string, example: "1.00" }
+      responses:
+        "201":
+          description: Redeemed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { id: { type: string, format: uuid }, quantity: { type: string } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/stock:
+
+    get:
+      tags: [Stock]
+      summary: List outlet stock balances
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/OutletStockList" }
+
+  /v1/stock/movements:
+
+    get:
+      tags: [Stock]
+      summary: List stock movements (the append-only ledger)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/StockMovementList" }
+
+  /v1/stock/receive:
+
+    post:
+      tags: [Stock]
+      summary: Receive stock — batch_no/expiry_date/unit_cost are only
+        meaningful here (PRD 15.3)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/StockReceiveRequest" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/StockMovement" } } } }
+
+  /v1/stock/adjust:
+
+    post:
+      tags: [Stock]
+      summary: Manual stock correction (signed quantity; negative balances
+        are allowed with a warning, never blocked — PRD 5.7)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/StockAdjustRequest" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/StockMovement" } } } }
+
+  /v1/records:
+
+    get:
+      tags: [Records]
+      summary: List service records (filterable by appointment_id)
+      parameters:
+        - { name: appointment_id, in: query, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/ServiceRecordList" }
+    post:
+      tags: [Records]
+      summary: Create a service record (diagnosis, before/after photos, etc.)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ServiceRecordWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceRecord" } } } }
+
+  /v1/records/{id}:
+
+    get:
+      tags: [Records]
+      summary: Get a service record with its attachments
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Record, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceRecord" } } } }
+    put:
+      tags: [Records]
+      summary: Update a service record
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ServiceRecordWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceRecord" } } } }
+    delete:
+      tags: [Records]
+      summary: Soft-delete a service record
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/records/{id}/share:
+
+    post:
+      tags: [Records]
+      summary: Toggle whether this record may be shown to the customer
+        (requires `records.share`, separate from read/write)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { is_shared_with_customer: { type: boolean, default: true } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceRecord" } } } }
+
+  /v1/records/{id}/attachments:
+
+    post:
+      tags: [Records]
+      summary: Upload an attachment. Images are re-encoded to strip
+        EXIF/GPS metadata on upload (PRD 9); returns a short-lived signed URL.
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                kind: { type: string, enum: [image, document], default: image }
+                tag: { type: string }
+                caption: { type: string }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Attachment" } } } }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /v1/reminders:
+
+    get:
+      tags: [Reminders]
+      summary: List due reminders (default status=pending, sorted by
+        due_date — PRD 15.2)
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/ReminderStatus" } }
+        - { name: due_before, in: query, schema: { type: string, format: date } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/ReminderList" }
+    post:
+      tags: [Reminders]
+      summary: Create a reminder (fields only — no sending)
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ReminderWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Reminder" } } } }
+
+  /v1/reminders/{id}:
+
+    get:
+      tags: [Reminders]
+      summary: Get a reminder
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Reminder, content: { application/json: { schema: { $ref: "#/components/schemas/Reminder" } } } }
+    put:
+      tags: [Reminders]
+      summary: Update a reminder
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ReminderWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Reminder" } } } }
+
+  /v1/reminders/{id}/status:
+
+    put:
+      tags: [Reminders]
+      summary: Mark a reminder done/cancelled/pending
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties: { status: { $ref: "#/components/schemas/ReminderStatus" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Reminder" } } } }
+
+  /v1/expense-categories:
+
+    get:
+      tags: [Expenses]
+      summary: List expense categories (seeded with defaults on signup —
+        PRD 15.9)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/ExpenseCategoryList" }
+    post:
+      tags: [Expenses]
+      summary: Create an expense category
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ExpenseCategoryWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/ExpenseCategory" } } } }
+
+  /v1/expense-categories/{id}:
+
+    get:
+      tags: [Expenses]
+      summary: Get an expense category
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Category, content: { application/json: { schema: { $ref: "#/components/schemas/ExpenseCategory" } } } }
+    put:
+      tags: [Expenses]
+      summary: Update an expense category (disable via is_active, never
+        deleted)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ExpenseCategoryWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/ExpenseCategory" } } } }
+
+  /v1/expenses:
+
+    get:
+      tags: [Expenses]
+      summary: List expenses (outlet-scoped)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/ExpenseList" }
+    post:
+      tags: [Expenses]
+      summary: Record an expense
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ExpenseWrite" } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Expense" } } } }
+
+  /v1/expenses/{id}:
+
+    get:
+      tags: [Expenses]
+      summary: Get an expense
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      responses:
+        "200": { description: Expense, content: { application/json: { schema: { $ref: "#/components/schemas/Expense" } } } }
+    put:
+      tags: [Expenses]
+      summary: Update an expense (title/category/reference/remark only —
+        amount and spent_at are immutable once recorded; a void expense
+        cannot be edited at all — PRD 15.9)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ExpenseWrite" } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Expense" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/expenses/{id}/void:
+
+    post:
+      tags: [Expenses]
+      summary: Void an expense (requires void_reason; correct by re-recording
+        afterward)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [void_reason]
+              properties: { void_reason: { type: string } }
+      responses:
+        "200": { description: Voided, content: { application/json: { schema: { $ref: "#/components/schemas/Expense" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/expenses/{id}/receipt:
+
+    post:
+      tags: [Expenses]
+      summary: Attach a receipt photo (private storage, signed URL returned)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties: { file: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Receipt stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { receipt_url: { type: string } }
+
+  /v1/expenses/summary:
+
+    get:
+      tags: [Expenses]
+      summary: Expense totals per category, plus stock-receiving cost as a
+        separate (never merged) line (PRD 15.3/15.9)
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties: { category: { type: string }, total: { type: string } }
+                  stock_receipts:
+                    type: object
+                    properties: { total: { type: string }, count: { type: integer } }
+
+  /v1/attendance:
+
+    get:
+      tags: [Attendance]
+      summary: List attendance sessions (filterable by team_member_id)
+      parameters:
+        - { name: team_member_id, in: query, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/AttendanceList" }
+
+  /v1/attendance/clock-in:
+
+    post:
+      tags: [Attendance]
+      summary: Clock in. Rejected (409) if a session is already open or
+        the day already has 3 sessions (PRD 15.10).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team_member_id, outlet_id]
+              properties:
+                team_member_id: { type: string, format: uuid }
+                outlet_id: { type: string, format: uuid }
+                at: { type: string, format: date-time }
+      responses:
+        "201": { description: Clocked in, content: { application/json: { schema: { $ref: "#/components/schemas/Attendance" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/attendance/clock-out:
+
+    post:
+      tags: [Attendance]
+      summary: Clock out the team member's open session
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team_member_id]
+              properties:
+                team_member_id: { type: string, format: uuid }
+                at: { type: string, format: date-time }
+      responses:
+        "200": { description: Clocked out, content: { application/json: { schema: { $ref: "#/components/schemas/Attendance" } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/attendance/{id}:
+
+    put:
+      tags: [Attendance]
+      summary: Manager correction of a session's times (requires
+        adjusted_reason; `attendance.manage`)
+      parameters: [{ $ref: "#/components/parameters/PathId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [adjusted_reason]
+              properties:
+                clock_in_at: { type: string, format: date-time }
+                clock_out_at: { type: string, format: date-time }
+                adjusted_reason: { type: string }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Attendance" } } } }
+
+  /v1/attendance/summary:
+
+    get:
+      tags: [Attendance]
+      summary: Per-member recap — days present, session count, total hours
+        (auto-closed sessions count 0 hours until corrected), forgotten
+        clock-outs (PRD 15.10)
+      parameters:
+        - { name: team_member_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        team_member_id: { type: string, format: uuid }
+                        days_present: { type: integer }
+                        session_count: { type: integer }
+                        total_hours: { type: number }
+                        not_clocked_out:
+                          type: array
+                          items: { type: string, format: uuid }
+
+  /v1/attendance/not-clocked-out:
+
+    get:
+      tags: [Attendance]
+      summary: Sessions auto-closed at 16h that still need a manager
+        correction ("tidak absen pulang" report)
+      responses:
+        "200": { $ref: "#/components/responses/AttendanceList" }
+
+  /v1/activity:
+
+    get:
+      tags: [Activity]
+      summary: Activity log (requires `audit.read`)
+      parameters:
+        - { name: entity_type, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200": { $ref: "#/components/responses/ActivityLogList" }
+
+  /v1/reports/sales:
+
+    get:
+      tags: [Reports]
+      summary: Sales by day or by category — basis is checkout.completed_at;
+        excludes DP and wallet top-up (PRD 10)
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: group, in: query, schema: { type: string, enum: [day, category], default: day } }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+                  grand_total: { type: string }
+
+  /v1/reports/cash:
+
+    get:
+      tags: [Reports]
+      summary: Cash receipts by method — basis is payment.paid_at, includes
+        DP and refunds; extended with expense_cash_out and
+        net_cash_after_expenses
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+                  gross_total: { type: string }
+                  expense_cash_out: { type: string }
+                  net_cash_after_expenses: { type: string }
+
+  /v1/reports/open-deposits:
+
+    get:
+      tags: [Reports]
+      summary: Outstanding deposits — payments on draft/pending_payment
+        checkouts, per customer
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+                  total: { type: string }
+
+  /v1/reports/commissions:
+
+    get:
+      tags: [Reports]
+      summary: Commission totals per team member/period (void excluded). A
+        team member sees only their own rows; a manager sees everyone.
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { type: array, items: { type: object } } }
+
+  /v1/reports/performance:
+
+    get:
+      tags: [Reports]
+      summary: Sales value and service count per team member
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { type: array, items: { type: object } } }
+
+  /v1/reports/packages:
+
+    get:
+      tags: [Reports]
+      summary: Remaining deferred-package allowance per customer/component
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { type: array, items: { type: object } } }
+
+  /v1/reports/wallet:
+
+    get:
+      tags: [Reports]
+      summary: Total wallet liability (sum of all customer balances)
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { total_liability: { type: string } }
+
+  /v1/reports/voids-refunds:
+
+    get:
+      tags: [Reports]
+      summary: Voided checkouts and refund payments, for oversight
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  voids: { type: array, items: { type: object } }
+                  refunds: { type: array, items: { type: object } }
+
+  /v1/reports/stock-expiry:
+
+    get:
+      tags: [Reports]
+      summary: Upcoming-expiry stock receipts, nearest first (approximate —
+        PRD 15.3)
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { type: array, items: { type: object } } }
+
+  /v1/files/{key}:
+
+    get:
+      tags: [Files]
+      summary: Fetch a private attachment via its signed URL (the
+        signature itself is the access grant — same as a presigned S3 URL)
+      security: []
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+        - { name: expires, in: query, required: true, schema: { type: integer } }
+        - { name: sig, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: File contents }
+        "403": { description: Invalid or expired link }
+        "404": { description: File not found }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Short-lived (~15 min) access token from /auth/login, /auth/register,
+        /auth/refresh, or /auth/switch-business. Carries sub/bid/bu/role/pv
+        — see docs/ARCHITECTURE.md and apps.core.jwtauth.
+
+  parameters:
+    PathId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+      description: Opaque cursor from a previous page's `next`/`previous`
+
+  responses:
+    NotFound:
+      description: Not found (also returned for another tenant's/outlet's
+        resource — never 403)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ValidationFailed:
+      description: Validation failed
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: Conflict (e.g. wrong status for this transition, schedule
+        clash, insufficient balance)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    PermissionDenied:
+      description: Missing permission
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    LimitExceeded:
+      description: Plan limit reached
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+    OutletList: { description: Page of outlets, content: { application/json: { schema: { $ref: "#/components/schemas/OutletPage" } } } }
+    MemberList: { description: Page of members, content: { application/json: { schema: { $ref: "#/components/schemas/MemberPage" } } } }
+    CustomerList: { description: Page of customers, content: { application/json: { schema: { $ref: "#/components/schemas/CustomerPage" } } } }
+    SubjectList: { description: Page of subjects, content: { application/json: { schema: { $ref: "#/components/schemas/SubjectPage" } } } }
+    CatalogItemList: { description: Page of catalog items, content: { application/json: { schema: { $ref: "#/components/schemas/CatalogItemPage" } } } }
+    PackageComponentList: { description: Page of package components, content: { application/json: { schema: { $ref: "#/components/schemas/PackageComponentPage" } } } }
+    TeamMemberList: { description: Page of team members, content: { application/json: { schema: { $ref: "#/components/schemas/TeamMemberPage" } } } }
+    CommissionRateList: { description: Page of commission rates, content: { application/json: { schema: { $ref: "#/components/schemas/CommissionRatePage" } } } }
+    TimeOffList: { description: Page of time-off entries, content: { application/json: { schema: { $ref: "#/components/schemas/TimeOffPage" } } } }
+    AppointmentList: { description: Page of appointments, content: { application/json: { schema: { $ref: "#/components/schemas/AppointmentPage" } } } }
+    AppointmentItemList: { description: Page of appointment items, content: { application/json: { schema: { $ref: "#/components/schemas/AppointmentItemPage" } } } }
+    CheckoutList: { description: Page of checkouts, content: { application/json: { schema: { $ref: "#/components/schemas/CheckoutPage" } } } }
+    PaymentMethodList: { description: List of business payment methods, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/BusinessPaymentMethod" } } } } }
+    CustomerPackageList: { description: List of customer packages, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CustomerPackage" } } } } }
+    OutletStockList: { description: Page of outlet stock balances, content: { application/json: { schema: { $ref: "#/components/schemas/OutletStockPage" } } } }
+    StockMovementList: { description: Page of stock movements, content: { application/json: { schema: { $ref: "#/components/schemas/StockMovementPage" } } } }
+    ServiceRecordList: { description: Page of service records, content: { application/json: { schema: { $ref: "#/components/schemas/ServiceRecordPage" } } } }
+    ReminderList: { description: Page of reminders, content: { application/json: { schema: { $ref: "#/components/schemas/ReminderPage" } } } }
+    ExpenseCategoryList: { description: Page of expense categories, content: { application/json: { schema: { $ref: "#/components/schemas/ExpenseCategoryPage" } } } }
+    ExpenseList: { description: Page of expenses, content: { application/json: { schema: { $ref: "#/components/schemas/ExpensePage" } } } }
+    AttendanceList: { description: Page of attendance sessions, content: { application/json: { schema: { $ref: "#/components/schemas/AttendancePage" } } } }
+    ActivityLogList: { description: Page of activity log entries, content: { application/json: { schema: { $ref: "#/components/schemas/ActivityLogPage" } } } }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: validation_failed }
+            message: { type: string }
+            fields: { type: object, additionalProperties: true }
+
+    CheckoutFlow: { type: string, enum: [cashier, provider_draft] }
+    CommissionBase: { type: string, enum: [list_price, allocated_value] }
+    Gender: { type: string, enum: [male, female, not-specified] }
+    SubjectType: { type: string, enum: [person, pet, vehicle, electronic] }
+    MemberRole: { type: string, enum: [owner, manager, cashier, team_member] }
+    MemberStatus: { type: string, enum: [active, suspended] }
+    ItemType: { type: string, enum: [service, product, package] }
+    RedemptionMode: { type: string, enum: [immediate, deferred] }
+    LineType: { type: string, enum: [service, product, package, topup] }
+    AppointmentStatus: { type: string, enum: [booked, confirmed, in_progress, completed, cancelled, no_show] }
+    AppointmentSource: { type: string, enum: [team_member, online, walk_in] }
+    TeamRole: { type: string, enum: [main, assistant] }
+    CheckoutStatus: { type: string, enum: [draft, pending_payment, completed, void] }
+    PaymentKind: { type: string, enum: [payment, refund] }
+    WalletEntryType: { type: string, enum: [topup, spend, refund, adjustment, reversal] }
+    PackageStatus: { type: string, enum: [active, completed, void] }
+    StockMovementType: { type: string, enum: [receive, sale, adjustment, return, reversal] }
+    RecordCategory: { type: string, enum: [general, before, after, issue, diagnosis] }
+    AttachmentKind: { type: string, enum: [image, document] }
+    TimeOffKind: { type: string, enum: [leave, sick, holiday, other] }
+    ReminderKind: { type: string, enum: [vaccine_booster, follow_up, other] }
+    ReminderStatus: { type: string, enum: [pending, done, cancelled] }
+    ExpenseStatus: { type: string, enum: [recorded, void] }
+    PaymentMethodKind: { type: string, enum: [cash, manual, gateway, stored_value, other] }
+
+    RegisterRequest:
+      type: object
+      required: [first_name, email, password, business_name, business_category, country_code2]
+      properties:
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, writeOnly: true }
+        business_name: { type: string }
+        business_category: { type: string, example: vet }
+        country_code2: { type: string, example: ID }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true }
+        business_id: { type: string, format: uuid }
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties: { refresh_token: { type: string } }
+
+    TokenPair:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        token_type: { type: string, example: Bearer }
+
+    TokenPairWithBusiness:
+      allOf:
+        - $ref: "#/components/schemas/TokenPair"
+        - type: object
+          properties:
+            business_id: { type: string, format: uuid }
+            outlet_id: { type: string, format: uuid }
+
+    Me:
+      type: object
+      properties:
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string }
+        business_id: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/MemberRole" }
+        outlets: { type: array, items: { type: string, format: uuid } }
+        outlets_restricted: { type: boolean }
+        permissions: { type: array, items: { type: string } }
+        businesses:
+          type: array
+          items:
+            type: object
+            properties:
+              business_id: { type: string, format: uuid }
+              name: { type: string }
+              role: { $ref: "#/components/schemas/MemberRole" }
+
+    Business:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        display_name: { type: string }
+        description: { type: string }
+        email: { type: string }
+        phone: { type: string }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        category: { type: string }
+        checkout_flow: { $ref: "#/components/schemas/CheckoutFlow" }
+        commission_base: { $ref: "#/components/schemas/CommissionBase" }
+
+    BusinessUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        display_name: { type: string }
+        description: { type: string }
+        email: { type: string }
+        phone: { type: string }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        checkout_flow: { $ref: "#/components/schemas/CheckoutFlow" }
+        commission_base: { $ref: "#/components/schemas/CommissionBase" }
+
+    Outlet:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        timezone: { type: string, example: Asia/Jakarta }
+    OutletWrite:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        timezone: { type: string }
+    OutletPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Outlet" } }
+
+    Member:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        first_name: { type: string }
+        last_name: { type: string }
+        role: { $ref: "#/components/schemas/MemberRole" }
+        status: { $ref: "#/components/schemas/MemberStatus" }
+        outlets: { type: array, items: { type: string, format: uuid } }
+    InviteMemberRequest:
+      type: object
+      required: [email, first_name, role]
+      properties:
+        email: { type: string, format: email }
+        first_name: { type: string }
+        last_name: { type: string }
+        role: { $ref: "#/components/schemas/MemberRole" }
+    MemberUpdate:
+      type: object
+      properties:
+        role: { $ref: "#/components/schemas/MemberRole" }
+        status: { $ref: "#/components/schemas/MemberStatus" }
+        outlet_ids: { type: array, items: { type: string, format: uuid } }
+    MemberPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Member" } }
+
+    ImportResult:
+      type: object
+      properties:
+        valid: { type: boolean }
+        dry_run: { type: boolean }
+        row_count: { type: integer }
+        created: { type: integer }
+        skipped: { type: array, items: { type: string } }
+        errors:
+          type: object
+          additionalProperties: { type: array, items: { type: string } }
+          description: Keyed by 1-based CSV row number; present only when invalid
+
+    Customer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        email: { type: string, nullable: true }
+        first_name: { type: string }
+        last_name: { type: string }
+        phone_code: { type: string }
+        phone_number: { type: string }
+        gender: { $ref: "#/components/schemas/Gender" }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        external_ref: { type: string, nullable: true }
+        is_active: { type: boolean }
+        nric_masked: { type: string, nullable: true, description: "Last 3 characters only; full value never returned" }
+    CustomerWrite:
+      type: object
+      required: [outlet_id, first_name, phone_code, phone_number]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        email: { type: string }
+        first_name: { type: string }
+        last_name: { type: string }
+        phone_code: { type: string }
+        phone_number: { type: string }
+        gender: { $ref: "#/components/schemas/Gender" }
+        address_line_1: { type: string }
+        address_line_2: { type: string }
+        address_line_3: { type: string }
+        external_ref: { type: string }
+        nric:
+          type: string
+          writeOnly: true
+          description: Encrypted at rest; refused with 422 unless
+            DATA_ENCRYPTION_KEY is configured on the server
+    CustomerPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Customer" } }
+
+    Subject:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/SubjectType" }
+        subtype: { type: string, example: cat }
+        name: { type: string }
+        identifier: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        external_ref: { type: string, nullable: true }
+        is_active: { type: boolean }
+    SubjectWrite:
+      type: object
+      required: [type]
+      properties:
+        type: { $ref: "#/components/schemas/SubjectType" }
+        subtype: { type: string }
+        name: { type: string }
+        identifier: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        external_ref: { type: string }
+    SubjectPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Subject" } }
+
+    CatalogItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/ItemType" }
+        name: { type: string }
+        price: { type: string, example: "50000.00" }
+        is_active: { type: boolean }
+        sku: { type: string, nullable: true }
+        track_stock: { type: boolean }
+        unit: { type: string }
+        min_stock: { type: string, nullable: true }
+        duration_minutes: { type: integer, nullable: true }
+        redemption_mode: { $ref: "#/components/schemas/RedemptionMode" }
+    CatalogItemWrite:
+      type: object
+      required: [type, name]
+      properties:
+        type: { $ref: "#/components/schemas/ItemType" }
+        name: { type: string }
+        price: { type: string }
+        is_active: { type: boolean }
+        sku: { type: string }
+        track_stock: { type: boolean }
+        unit: { type: string }
+        min_stock: { type: string }
+        duration_minutes: { type: integer }
+        redemption_mode: { $ref: "#/components/schemas/RedemptionMode" }
+    CatalogItemPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/CatalogItem" } }
+
+    PackageComponent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        component_item_id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/ItemType" }
+        quantity: { type: string }
+    PackageComponentWrite:
+      type: object
+      required: [component_item_id, type, quantity]
+      properties:
+        component_item_id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/ItemType" }
+        quantity: { type: string }
+    PackageComponentPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/PackageComponent" } }
+
+    TeamMember:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        first_name: { type: string }
+        last_name: { type: string }
+        phone: { type: string }
+        email: { type: string }
+        is_bookable: { type: boolean }
+        is_active: { type: boolean }
+        outlets: { type: array, items: { type: string, format: uuid } }
+    TeamMemberWrite:
+      type: object
+      required: [first_name]
+      properties:
+        first_name: { type: string }
+        last_name: { type: string }
+        phone: { type: string }
+        email: { type: string }
+        is_bookable: { type: boolean }
+        is_active: { type: boolean }
+        outlet_ids: { type: array, items: { type: string, format: uuid } }
+    TeamMemberPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/TeamMember" } }
+
+    CommissionRate:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid, nullable: true }
+        line_type: { $ref: "#/components/schemas/LineType" }
+        rate_percent: { type: string, example: "10.00" }
+    CommissionRateWrite:
+      type: object
+      required: [rate_percent]
+      description: Exactly one of catalog_item_id or line_type must be set
+      properties:
+        catalog_item_id: { type: string, format: uuid }
+        line_type: { $ref: "#/components/schemas/LineType" }
+        rate_percent: { type: string }
+    CommissionRatePage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/CommissionRate" } }
+
+    TimeOff:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        kind: { $ref: "#/components/schemas/TimeOffKind" }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        remark: { type: string }
+    TimeOffWrite:
+      type: object
+      required: [team_member_ids, kind, start_at, end_at]
+      properties:
+        team_member_ids: { type: array, items: { type: string, format: uuid } }
+        outlet_id: { type: string, format: uuid, nullable: true }
+        kind: { $ref: "#/components/schemas/TimeOffKind" }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        remark: { type: string }
+    TimeOffPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/TimeOff" } }
+
+    AppointmentItemTeamMember:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        team_member_id: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/TeamRole" }
+        is_blocking: { type: boolean }
+    AppointmentItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid }
+        subject_id: { type: string, format: uuid, nullable: true }
+        remark: { type: string }
+        price: { type: string }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        is_blocking: { type: boolean }
+        team_members: { type: array, items: { $ref: "#/components/schemas/AppointmentItemTeamMember" } }
+    AppointmentItemWrite:
+      type: object
+      required: [catalog_item_id, start_at, end_at]
+      properties:
+        catalog_item_id: { type: string, format: uuid }
+        subject_id: { type: string, format: uuid }
+        remark: { type: string }
+        price: { type: string }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        is_blocking: { type: boolean, default: true }
+        team_members:
+          type: array
+          items:
+            type: object
+            required: [team_member_id]
+            properties:
+              team_member_id: { type: string, format: uuid }
+              role: { $ref: "#/components/schemas/TeamRole" }
+              is_blocking: { type: boolean, default: true }
+    AppointmentItemPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/AppointmentItem" } }
+
+    Appointment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid, nullable: true }
+        status: { $ref: "#/components/schemas/AppointmentStatus" }
+        source: { $ref: "#/components/schemas/AppointmentSource" }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        remark: { type: string }
+        cancelled_at: { type: string, format: date-time, nullable: true }
+        cancel_reason: { type: string }
+        version: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/AppointmentItem" } }
+    AppointmentWrite:
+      type: object
+      required: [outlet_id, source, start_at, end_at]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        source: { $ref: "#/components/schemas/AppointmentSource" }
+        start_at: { type: string, format: date-time }
+        end_at: { type: string, format: date-time }
+        remark: { type: string }
+        version: { type: integer, description: "Required on update for optimistic concurrency (PRD 15.5)" }
+    AppointmentPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Appointment" } }
+
+    CheckoutItemTeamMember:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        team_member_id: { type: string, format: uuid }
+        share_percent: { type: string, example: "50.00" }
+        remark: { type: string }
+    CheckoutItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid, nullable: true }
+        description: { type: string }
+        subject_id: { type: string, format: uuid, nullable: true }
+        line_type: { $ref: "#/components/schemas/LineType" }
+        quantity: { type: string, example: "1.00" }
+        unit_price: { type: string }
+        discount_amount: { type: string }
+        tax_amount: { type: string }
+        line_total: { type: string, readOnly: true }
+        team_members: { type: array, items: { $ref: "#/components/schemas/CheckoutItemTeamMember" } }
+    CheckoutItemWrite:
+      type: object
+      required: [line_type, quantity, unit_price]
+      properties:
+        catalog_item_id: { type: string, format: uuid }
+        description: { type: string, description: "Defaults to the catalog item's name if omitted" }
+        subject_id: { type: string, format: uuid }
+        line_type: { $ref: "#/components/schemas/LineType" }
+        quantity: { type: string }
+        unit_price: { type: string }
+        discount_amount: { type: string, default: "0" }
+        tax_amount: { type: string, default: "0" }
+
+    Checkout:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string, nullable: true, description: "Null until completed" }
+        outlet_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid, nullable: true }
+        status: { $ref: "#/components/schemas/CheckoutStatus" }
+        sub_total: { type: string, readOnly: true }
+        discount_total: { type: string, readOnly: true }
+        tax_total: { type: string, readOnly: true }
+        total: { type: string, readOnly: true }
+        void_reason: { type: string }
+        voided_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        version: { type: integer, readOnly: true }
+        items: { type: array, items: { $ref: "#/components/schemas/CheckoutItem" } }
+    CheckoutWrite:
+      type: object
+      required: [outlet_id]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+    CheckoutPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Checkout" } }
+
+    Payment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        payment_method_code: { type: string, example: cash }
+        amount: { type: string }
+        reference: { type: string }
+        kind: { $ref: "#/components/schemas/PaymentKind" }
+        remark: { type: string }
+        paid_at: { type: string, format: date-time }
+    PaymentWrite:
+      type: object
+      required: [payment_method_code, amount]
+      properties:
+        payment_method_code: { type: string }
+        amount: { type: string }
+        reference: { type: string }
+        remark: { type: string }
+        paid_at: { type: string, format: date-time, description: "Defaults to now(); may not be in the future (PRD 15.5)" }
+
+    BusinessPaymentMethod:
+      type: object
+      properties:
+        code: { type: string }
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/PaymentMethodKind" }
+        sort_order: { type: integer }
+        is_active: { type: boolean }
+
+    Wallet:
+      type: object
+      properties:
+        balance: { type: string }
+    WalletEntry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        entry_type: { $ref: "#/components/schemas/WalletEntryType" }
+        amount: { type: string }
+        balance_after: { type: string, readOnly: true }
+        remark: { type: string }
+        created_at: { type: string, format: date-time }
+
+    CustomerPackageComponent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        component_item_id: { type: string, format: uuid }
+        quantity_total: { type: string }
+        allocated_unit_value: { type: string }
+        remaining: { type: string, readOnly: true }
+    CustomerPackage:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        package_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/PackageStatus" }
+        components: { type: array, items: { $ref: "#/components/schemas/CustomerPackageComponent" } }
+
+    OutletStock:
+      type: object
+      properties:
+        outlet_id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid }
+        catalog_item_name: { type: string }
+        quantity: { type: string }
+        min_stock: { type: string, nullable: true }
+        low_stock: { type: boolean }
+    OutletStockPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/OutletStock" } }
+
+    StockMovement:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid }
+        movement_type: { $ref: "#/components/schemas/StockMovementType" }
+        quantity: { type: string, description: "Signed: positive in, negative out" }
+        balance_after: { type: string, readOnly: true }
+        batch_no: { type: string, nullable: true }
+        expiry_date: { type: string, format: date, nullable: true }
+        unit_cost: { type: string }
+        remark: { type: string }
+        created_at: { type: string, format: date-time }
+    StockReceiveRequest:
+      type: object
+      required: [outlet_id, catalog_item_id, quantity]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid }
+        quantity: { type: string }
+        batch_no: { type: string }
+        expiry_date: { type: string, format: date }
+        unit_cost: { type: string, default: "0" }
+        remark: { type: string }
+    StockAdjustRequest:
+      type: object
+      required: [outlet_id, catalog_item_id, quantity]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        catalog_item_id: { type: string, format: uuid }
+        quantity: { type: string, description: "Signed" }
+        remark: { type: string }
+    StockMovementPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/StockMovement" } }
+
+    Attachment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/AttachmentKind" }
+        tag: { type: string }
+        caption: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer, nullable: true }
+        taken_at: { type: string, format: date-time, nullable: true }
+        url: { type: string, description: "Short-lived signed URL" }
+    ServiceRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        appointment_id: { type: string, format: uuid }
+        appointment_item_id: { type: string, format: uuid, nullable: true }
+        subject_id: { type: string, format: uuid, nullable: true }
+        author_team_member_id: { type: string, format: uuid }
+        category: { $ref: "#/components/schemas/RecordCategory" }
+        title: { type: string }
+        body: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        is_shared_with_customer: { type: boolean }
+        attachments: { type: array, items: { $ref: "#/components/schemas/Attachment" } }
+    ServiceRecordWrite:
+      type: object
+      required: [appointment_id, author_team_member_id]
+      properties:
+        appointment_id: { type: string, format: uuid }
+        appointment_item_id: { type: string, format: uuid }
+        subject_id: { type: string, format: uuid }
+        author_team_member_id: { type: string, format: uuid }
+        category: { $ref: "#/components/schemas/RecordCategory" }
+        title: { type: string }
+        body: { type: string }
+        attributes: { type: object, additionalProperties: true }
+    ServiceRecordPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/ServiceRecord" } }
+
+    Reminder:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        subject_id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/ReminderKind" }
+        title: { type: string }
+        due_date: { type: string, format: date }
+        status: { $ref: "#/components/schemas/ReminderStatus" }
+        done_at: { type: string, format: date-time, nullable: true }
+        remark: { type: string }
+        customer_name: { type: string, readOnly: true }
+        customer_phone: { type: string, readOnly: true }
+    ReminderWrite:
+      type: object
+      required: [subject_id, kind, title, due_date]
+      properties:
+        subject_id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/ReminderKind" }
+        title: { type: string }
+        due_date: { type: string, format: date }
+        remark: { type: string }
+    ReminderPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Reminder" } }
+
+    ExpenseCategory:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        is_active: { type: boolean }
+    ExpenseCategoryWrite:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        is_active: { type: boolean, default: true }
+    ExpenseCategoryPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/ExpenseCategory" } }
+
+    Expense:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        outlet_id: { type: string, format: uuid }
+        expense_category_id: { type: string, format: uuid }
+        title: { type: string }
+        amount: { type: string }
+        spent_at: { type: string, format: date-time }
+        payment_method_code: { type: string, nullable: true }
+        reference: { type: string }
+        remark: { type: string }
+        status: { $ref: "#/components/schemas/ExpenseStatus" }
+        void_reason: { type: string }
+        voided_at: { type: string, format: date-time, nullable: true }
+    ExpenseWrite:
+      type: object
+      required: [outlet_id, expense_category_id, title, amount, spent_at]
+      properties:
+        outlet_id: { type: string, format: uuid }
+        expense_category_id: { type: string, format: uuid }
+        title: { type: string }
+        amount: { type: string, description: "Immutable once recorded" }
+        spent_at: { type: string, format: date-time, description: "Immutable once recorded" }
+        payment_method_code: { type: string }
+        reference: { type: string }
+        remark: { type: string }
+    ExpensePage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Expense" } }
+
+    Attendance:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        team_member_id: { type: string, format: uuid }
+        work_date: { type: string, format: date, readOnly: true }
+        sequence: { type: integer, readOnly: true, description: "1-3, assigned by the server" }
+        clock_in_at: { type: string, format: date-time }
+        clock_out_at: { type: string, format: date-time, nullable: true }
+        adjusted_reason: { type: string }
+        remark: { type: string }
+        is_auto_closed: { type: boolean, readOnly: true }
+    AttendancePage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/Attendance" } }
+
+    ActivityLog:
+      type: object
+      properties:
+        id: { type: integer }
+        actor_type: { type: string, enum: [user, system, customer] }
+        actor: { type: string, description: "Actor's display name, or 'system'" }
+        action: { type: string, example: checkout.void }
+        entity_type: { type: string }
+        entity_label: { type: string }
+        before: { type: object, additionalProperties: true, nullable: true }
+        after: { type: object, additionalProperties: true, nullable: true }
+        created_at: { type: string, format: date-time }
+    ActivityLogPage:
+      type: object
+      properties:
+        next: { type: string, nullable: true }
+        previous: { type: string, nullable: true }
+        results: { type: array, items: { $ref: "#/components/schemas/ActivityLog" } }
