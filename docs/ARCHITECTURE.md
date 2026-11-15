@@ -327,7 +327,19 @@ driver unchanged.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **Test coverage is still partial** — now 108 tests (eighth pass: PRD
+- **Test coverage is still partial** — now 112 tests (tenth pass: PRD
+  15.1's `affected_appointments` warning on `POST /v1/team/time-off` — was
+  a stale TODO stub ("wired once apps.appointment exists") even though
+  `apps.appointment` has existed since early in the project; now queries
+  `AppointmentItemTeamMember` for a real overlap, excluding cancelled
+  appointments, without blocking the time off itself. Also PRD 9/15.6's
+  customer `anonymize`/`export` endpoints, previously untested. Still a
+  known, undone TODO of the same shape: `AnonymizeCustomerView`'s
+  `retained` list is hardcoded to empty — it's meant to report bills,
+  ledgers, or service records still inside their mandatory retention
+  window (PRD 15.6: 60 months since a subject's last visit) that
+  anonymizing a customer doesn't touch, but nothing queries
+  `apps.checkout`/`apps.wallet`/`apps.records` for those yet; eighth pass: PRD
   section 8's `checkout_flow` flag — `team_member` gets no checkout access
   at all under `cashier`, but `checkout.read`/`checkout.draft` without
   `checkout.complete`/`payment.create` under `provider_draft`; and PRD

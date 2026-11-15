@@ -108,6 +108,8 @@ class TimeOffListCreateView(ListAPIView):
         if len(team_members) != len(set(data["team_member_ids"])):
             raise NotFound("one or more team_member_ids not found")
 
+        from apps.appointment.models import AppointmentItemTeamMember, AppointmentStatus
+
         affected_appointments: list[str] = []
         created = []
         for tm in team_members:
@@ -117,8 +119,18 @@ class TimeOffListCreateView(ListAPIView):
                 remark=data.get("remark", ""), created_by=request.business_user,
             )
             created.append(row)
-            # Overlapping appointments are a warning, not blocked (PRD 15.1) —
-            # wired once apps.appointment exists.
+            # Overlapping appointments are a warning, not blocked (PRD 15.1).
+            overlapping = (
+                AppointmentItemTeamMember.objects.filter(
+                    team_member=tm,
+                    appointment_item__appointment__start_at__lt=data["end_at"],
+                    appointment_item__appointment__end_at__gt=data["start_at"],
+                )
+                .exclude(appointment_item__appointment__status=AppointmentStatus.CANCELLED)
+                .values_list("appointment_item__appointment__uuid", flat=True)
+                .distinct()
+            )
+            affected_appointments.extend(str(uuid) for uuid in overlapping)
 
         from apps.audit.helpers import log_write
 

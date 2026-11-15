@@ -153,7 +153,7 @@ append-only trigger) for that app's tables.
 DB_ROLE=owner pytest        # owner role can create/migrate the test DB; see conftest.py
 ```
 
-`tests/` (108 tests) covers auth (register/login/refresh rotation + reuse
+`tests/` (112 tests) covers auth (register/login/refresh rotation + reuse
 detection), tenant isolation (an app-level check plus a raw-connection test
 that proves Postgres RLS itself — not just application code — rejects
 cross-tenant reads), the full checkout lifecycle (items → split → payment
@@ -180,7 +180,9 @@ issued for that member), and section 8's ownership rules (a
 assigned to, can only delete items they personally added, never gets to
 set commission splits, and gets their own item auto-split at
 `share_percent=100` — see "Checkout flow ownership" in
-`docs/ARCHITECTURE.md`). `tests/
+`docs/ARCHITECTURE.md`), PRD 15.1's `affected_appointments` warning when
+filing team member time off, and PRD 9/15.6's customer `anonymize`/
+`export` endpoints. `tests/
 test_arch_no_stale_querysets.py` is a static regression guard (see below).
 Coverage is deliberately not exhaustive yet — see `docs/ARCHITECTURE.md`
 for what's still missing.
