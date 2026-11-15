@@ -67,7 +67,13 @@ def serve_file(request, key):
     signed-URL endpoint (README "Private file storage"). No auth check
     beyond the signature itself: the signature IS the access grant, same
     as a real presigned S3 URL.
+
+    Under `STORAGE_DRIVER=s3` this always 404s: attachments live in the
+    object store and `storage.sign_url()` already returns a real presigned
+    S3 GET, checked by the store itself — there's nothing here to serve.
     """
+    if settings.STORAGE_DRIVER != "local":
+        return HttpResponseNotFound()
     if not storage.verify(key, request.GET.get("expires"), request.GET.get("sig")):
         return HttpResponseForbidden("invalid or expired link")
     path = storage.path_for(key)

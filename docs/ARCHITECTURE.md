@@ -254,6 +254,28 @@ other two jobs.
 - No Sentry/error-tracking integration (the Go server's exists and scrubs
   PII before sending) — not built here.
 
+## Storage drivers
+
+`apps.core.storage` is a small driver interface (`save`, `sign_url`,
+`delete`, plus `new_storage_key`) behind module-level functions, so
+switching drivers is a `STORAGE_DRIVER` setting, not a code change:
+
+- `local` (default): file on disk under `STORAGE_DIR`; `sign_url()`
+  returns this project's own HMAC-signed `/v1/files/{key}` link, checked
+  by `apps.core.views.serve_file`.
+- `s3`: any S3-compatible store (`STORAGE_S3_*` settings, `boto3`).
+  `sign_url()` returns a real presigned S3 GET, checked by the object
+  store itself — `serve_file` always 404s under this driver, matching the
+  Go server's README exactly ("answers 404 in this mode").
+
+Both drivers run the same `_prepare_bytes()` EXIF-stripping step before
+the bytes ever reach disk or the object store (`tests/test_storage.py`
+confirms this against a mocked S3 bucket via `moto`, same assertion as the
+local-driver test in `tests/test_records.py`). `apps.records.management.
+commands.retention_sweep` deletes attachments through `storage.delete()`
+rather than touching the filesystem directly, so it works under either
+driver unchanged.
+
 ## What's still not built
 
 - **A real job queue** — the three management commands above are meant to be
@@ -263,14 +285,13 @@ other two jobs.
 - **Field encryption** (`apps.core.crypt`) exists but `DATA_ENCRYPTION_KEY`
   is unset by default — storing `nric` is refused (422) until it's
   configured, same behaviour as the Go server.
-- **S3-compatible storage driver** — only the `local` driver (signed URLs via
-  HMAC, file on disk under `STORAGE_DIR`) exists.
-- **Test coverage is still partial** — now 77 tests (fourth pass: tenant
+- **Test coverage is still partial** — now 81 tests (fourth pass: tenant
   isolation, checkout, appointment conflicts, wallet, idempotency,
   attendance, activity-log retention, observability; fifth pass: records +
   EXIF-stripped attachments, reminders, expense (void/immutability/summary
   split), CSV import (dry-run, errors, re-import skip, subject linking),
-  catalog (package component type-guards), team/member management). Still
+  catalog (package component type-guards), team/member management,
+  S3-compatible storage driver against a mocked bucket). Still
   missing: `apps.business` profile updates, `apps.stock`'s commission-rate
   interaction edge cases, package (deferred) purchase/redemption, and most
   of `apps.report`'s other queries (sales/cash/commissions/performance/

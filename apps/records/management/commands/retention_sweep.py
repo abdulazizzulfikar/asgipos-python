@@ -16,7 +16,6 @@ only then is the record itself anonymised (never hard-deleted, so
 appointments/checkouts that reference it stay consistent).
 """
 
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -77,13 +76,11 @@ def _is_past_retention(record: ServiceRecord, *, now) -> bool:
 @transaction.atomic
 def _anonymise(record: ServiceRecord, result: SweepResult) -> None:
     for attachment in ServiceRecordAttachment.all_objects.filter(service_record=record, deleted_at__isnull=True):
-        path = storage.path_for(attachment.storage_key)
         try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError:
+            storage.delete(attachment.storage_key)  # driver-agnostic: local file or S3 object
+        except Exception:  # noqa: BLE001 - storage backend error; retry next run
             result.errors += 1
-            return  # leave the record alone; retry next run
+            return  # leave the record alone
         attachment.delete()  # ledger-style hard delete of the row itself
         result.attachments_deleted += 1
 

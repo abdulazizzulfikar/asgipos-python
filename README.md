@@ -50,12 +50,18 @@ it, stored values can't be recovered.
 
 Attachments (service-record photos, expense receipts) are private; clients
 only ever get a short-lived signed URL. Images are re-encoded through
-Pillow on upload to strip EXIF (including GPS) before the file touches
-disk. Only a `local` driver exists today (`apps.core.storage`): files under
-`STORAGE_DIR`, URLs signed with `SECRET_KEY` and served by
-`GET /v1/files/{key}?expires=...&sig=...`. An S3-compatible driver behind
-the same two functions (`save`, `sign_url`/`verify`) is the natural next
-step — see `docs/ARCHITECTURE.md`.
+Pillow on upload to strip EXIF (including GPS) before the bytes touch disk
+or the object store — for either driver. `apps.core.storage.STORAGE_DRIVER`
+picks between:
+
+- `local` (default): files under `STORAGE_DIR`, URLs signed with
+  `SECRET_KEY` and served by `GET /v1/files/{key}?expires=...&sig=...`.
+- `s3`: any S3-compatible store — set `STORAGE_DRIVER=s3` plus
+  `STORAGE_S3_ENDPOINT` (blank for real AWS), `STORAGE_S3_REGION`,
+  `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY`, `STORAGE_S3_SECRET_KEY`,
+  and `STORAGE_S3_PATH_STYLE=true` for MinIO/R2-style endpoints. URLs are
+  presigned GETs checked by the object store itself, so `/v1/files/{key}`
+  always 404s in this mode. See `.env.example`.
 
 ## Layout
 

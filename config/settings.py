@@ -162,8 +162,14 @@ IMPORT_MAX_ROWS = 5000
 
 DATA_ENCRYPTION_KEY = config("DATA_ENCRYPTION_KEY", default="")
 
-STORAGE_DRIVER = config("STORAGE_DRIVER", default="local")
+STORAGE_DRIVER = config("STORAGE_DRIVER", default="local")  # "local" or "s3"
 STORAGE_DIR = config("STORAGE_DIR", default=str(BASE_DIR / "storage"))
+STORAGE_S3_ENDPOINT = config("STORAGE_S3_ENDPOINT", default="")  # blank = real AWS
+STORAGE_S3_REGION = config("STORAGE_S3_REGION", default="")
+STORAGE_S3_BUCKET = config("STORAGE_S3_BUCKET", default="")
+STORAGE_S3_ACCESS_KEY = config("STORAGE_S3_ACCESS_KEY", default="")
+STORAGE_S3_SECRET_KEY = config("STORAGE_S3_SECRET_KEY", default="")
+STORAGE_S3_PATH_STYLE = config("STORAGE_S3_PATH_STYLE", default=False, cast=bool)  # MinIO/R2-style
 
 METRICS_TOKEN = config("METRICS_TOKEN", default="")
 
