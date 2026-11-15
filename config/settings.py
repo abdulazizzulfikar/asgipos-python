@@ -58,6 +58,7 @@ MIDDLEWARE = [
     # PostgreSQL Row-Level Security (mirrors asgipos-go's RLS policies) applies.
     "apps.core.middleware.TenantMiddleware",
     "apps.core.middleware.IdempotencyMiddleware",
+    "apps.core.observability.RequestIDMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -163,3 +164,31 @@ DATA_ENCRYPTION_KEY = config("DATA_ENCRYPTION_KEY", default="")
 
 STORAGE_DRIVER = config("STORAGE_DRIVER", default="local")
 STORAGE_DIR = config("STORAGE_DIR", default=str(BASE_DIR / "storage"))
+
+METRICS_TOKEN = config("METRICS_TOKEN", default="")
+
+# PRD section 9: "Log aplikasi: struktur, selalu membawa request_id dan
+# business_id, tanpa data pribadi mentah." apps.core.observability.
+# RequestIDMiddleware logs one "request" line per request with both.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {
+        "request_id": {"()": "apps.core.observability.RequestIDLogFilter"},
+    },
+    "formatters": {
+        "structured": {"()": "apps.core.observability.JSONFormatter"},
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "filters": ["request_id"],
+            "formatter": "structured",
+        },
+    },
+    "root": {"handlers": ["console"], "level": "INFO"},
+    "loggers": {
+        "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        "apps.core.request": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}

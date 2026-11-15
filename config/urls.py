@@ -7,12 +7,13 @@ from django.contrib import admin
 from django.urls import include, path
 
 from apps.core.auth_views import MeView
-from apps.core.views import health, ready, serve_file
+from apps.core.views import health, metrics, ready, serve_file
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("health", health),
     path("ready", ready),
+    path("metrics", metrics),
     path("v1/files/<str:key>", serve_file),
     path("v1/auth/", include("apps.core.auth_urls")),
     path("v1/me", MeView.as_view()),

@@ -178,6 +178,20 @@ Writing this suite caught two real bugs on its first run, both now fixed
   on its own, independent connection in `apps.core.auth_service.
   _revoke_family_immediately`.
 
+## Observability
+
+- `GET /health` liveness, `GET /ready` readiness (DB reachable).
+- `GET /metrics` (Prometheus): `http_requests_total` /
+  `http_request_duration_seconds` by method, **route template** (never a
+  raw path or id), and status class, plus `http_requests_in_flight` and
+  the standard Python/process collectors. Set `METRICS_TOKEN` in
+  production; without it, only loopback/private-peer requests are served,
+  and any request carrying a proxy header (`X-Forwarded-For`/`X-Real-IP`)
+  gets 404 rather than being trusted.
+- Every request gets an `X-Request-ID` (yours, if you sent one) and one
+  structured JSON log line carrying it plus `business_id`
+  (`apps.core.observability`).
+
 ## Background jobs
 
 There's no job queue (no River/Celery equivalent yet) — two Django

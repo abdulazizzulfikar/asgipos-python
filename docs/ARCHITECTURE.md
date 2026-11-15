@@ -227,11 +227,36 @@ single `DELETE` statement — the one deliberate, narrow exception to
 override the window. Add to the cron table in README.md alongside the
 other two jobs.
 
+## Observability
+
+`apps.core.observability` + `RequestIDMiddleware` (mirrors the Go README's
+"Observability" section):
+
+- `GET /metrics` — Prometheus text exposition (`http_requests_total` /
+  `http_request_duration_seconds` by method + **route template** (never a
+  raw path or id — an unbounded id as a label cardinality-bombs
+  Prometheus and leaks which resources exist) + status class,
+  `http_requests_in_flight`, plus the usual Python/process collectors).
+  Protected the same way as the Go server: a `METRICS_TOKEN` bearer token
+  if set, otherwise loopback/private-peer-only — and any request carrying
+  a proxy header (`X-Forwarded-For`/`X-Real-IP`) is refused with 404
+  rather than trusted, since an unset token means no proxy has been
+  configured to own/strip those headers yet.
+- Every request gets an `X-Request-ID` (echoed back if the caller sent
+  one), and one structured JSON log line (`apps.core.observability.
+  JSONFormatter` — real `json.dumps`, not `%`-string interpolation into a
+  JSON-shaped template, so a quote or newline in a message can't produce
+  invalid JSON) carrying it plus `business_id` (the tenant contextvar, not
+  `request.business_user` — DRF's `APIView` wraps the Django
+  `HttpRequest` in its own `rest_framework.Request` and sets
+  `business_user` on *that*, invisible to a plain Django middleware
+  holding the original request).
+- No Sentry/error-tracking integration (the Go server's exists and scrubs
+  PII before sending) — not built here.
+
 ## What's still not built
 
-- **Observability/metrics** (Prometheus-style `/metrics`, structured
-  request logging with `request_id`) — only `/health` and `/ready` exist.
-- **A real job queue** — the two management commands above are meant to be
+- **A real job queue** — the three management commands above are meant to be
   cron-invoked, not a River/Celery-style queue with retry and failure
   tracking; that's still a gap if this needs to run somewhere without cron
   (e.g. a container platform without a sidecar scheduler).
