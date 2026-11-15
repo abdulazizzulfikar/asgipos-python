@@ -22,7 +22,9 @@ class _ExpensePermissionMixin:
 
 class ExpenseCategoryListCreateView(_ExpensePermissionMixin, ListCreateAPIView):
     serializer_class = ExpenseCategorySerializer
-    queryset = ExpenseCategory.objects.all().order_by("name")
+
+    def get_queryset(self):
+        return ExpenseCategory.objects.all().order_by("name")
 
     def perform_create(self, serializer):
         serializer.save(business=self.request.business_user.business)
@@ -30,9 +32,11 @@ class ExpenseCategoryListCreateView(_ExpensePermissionMixin, ListCreateAPIView):
 
 class ExpenseCategoryDetailView(_ExpensePermissionMixin, RetrieveUpdateAPIView):
     serializer_class = ExpenseCategorySerializer
-    queryset = ExpenseCategory.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return ExpenseCategory.objects.all()
 
 
 class ExpenseListCreateView(_ExpensePermissionMixin, ListCreateAPIView):

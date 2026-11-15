@@ -16,7 +16,9 @@ from .serializers import CustomerSerializer, CustomerSubjectSerializer
 
 class CustomerListCreateView(ListCreateAPIView):
     serializer_class = CustomerSerializer
-    queryset = Customer.objects.all().order_by("-id")
+
+    def get_queryset(self):
+        return Customer.objects.all().order_by("-id")
 
     def get_permissions(self):
         self.permission_code = access.PERM_CUSTOMER_READ if self.request.method == "GET" else access.PERM_CUSTOMER_WRITE
@@ -33,9 +35,11 @@ class CustomerListCreateView(ListCreateAPIView):
 
 class CustomerDetailView(RetrieveUpdateDestroyAPIView):
     serializer_class = CustomerSerializer
-    queryset = Customer.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return Customer.objects.all()
 
     def get_permissions(self):
         self.permission_code = access.PERM_CUSTOMER_READ if self.request.method == "GET" else access.PERM_CUSTOMER_WRITE
@@ -90,9 +94,11 @@ class SubjectListCreateView(ListCreateAPIView):
 
 class SubjectDetailView(RetrieveUpdateDestroyAPIView):
     serializer_class = CustomerSubjectSerializer
-    queryset = CustomerSubject.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return CustomerSubject.objects.all()
 
     def get_permissions(self):
         self.permission_code = access.PERM_CUSTOMER_READ if self.request.method == "GET" else access.PERM_CUSTOMER_WRITE

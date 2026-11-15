@@ -8,6 +8,8 @@ import secrets
 import uuid
 from datetime import timedelta
 
+import psycopg
+from django.conf import settings
 from django.utils import timezone
 
 from .jwtauth import encode_access_token
@@ -64,9 +66,11 @@ def rotate_refresh_token(raw_token: str, *, request=None) -> dict:
 
     if record.revoked_at is not None or record.replaced_by_id is not None:
         # Reuse of an already-rotated/revoked token: burn the whole family.
-        RefreshToken.objects.filter(family_id=record.family_id, revoked_at__isnull=True).update(
-            revoked_at=timezone.now()
-        )
+        # Done on its own connection, committed immediately: the view is
+        # about to raise (this request's ATOMIC_REQUESTS transaction will
+        # roll back), and this revoke must survive that — it's the whole
+        # point of reuse detection.
+        _revoke_family_immediately(record.family_id)
         raise ValueError("reused")
 
     if record.expires_at < timezone.now():
@@ -81,6 +85,27 @@ def rotate_refresh_token(raw_token: str, *, request=None) -> dict:
     record.replaced_by = newest
     record.save(update_fields=["revoked_at", "replaced_by"])
     return new_pair
+
+
+def _revoke_family_immediately(family_id: uuid.UUID) -> None:
+    """A standalone, auto-committing connection — not the ORM, not the
+    request's ambient transaction. `refresh_token` has no `business_id`
+    (it's per-user, not tenant-scoped) and no RLS policy, so no
+    `app.business_id` dance is needed here, unlike apps.core.tenant.
+    """
+    db = settings.DATABASES["default"]
+    conn = psycopg.connect(
+        host=db["HOST"], port=db["PORT"], dbname=db["NAME"],
+        user=db["USER"], password=db["PASSWORD"], autocommit=True,
+    )
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE refresh_token SET revoked_at = now() WHERE family_id = %s AND revoked_at IS NULL",
+                [str(family_id)],
+            )
+    finally:
+        conn.close()
 
 
 def revoke_refresh_token(raw_token: str) -> None:

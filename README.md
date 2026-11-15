@@ -143,17 +143,40 @@ append-only trigger) for that app's tables.
 
 ## Testing
 
-No dedicated test suite has been written yet beyond `python manage.py
-check` and the live smoke tests run during development (register → login →
-outlet/catalog/team setup → appointment with conflict detection → checkout
-→ payment → completion with commission + stock side effects → refund →
-void with stock restoration → wallet top-up → attendance → expense →
-reports/activity log — see the session history for the exact curl
-sequences). Writing `pytest-django` coverage for the rules in
-`docs/ARCHITECTURE.md` (tenant isolation, concurrency, ledger immutability,
-money rounding) is the single biggest remaining gap — the Go project's own
-`internal/arch` and per-module `*_test.go` files are the reference for what
-to cover.
+```bash
+DB_ROLE=owner pytest        # owner role can create/migrate the test DB; see conftest.py
+```
+
+`tests/` covers auth (register/login/refresh rotation + reuse detection),
+tenant isolation (an app-level check plus a raw-connection test that
+proves Postgres RLS itself — not just application code — rejects
+cross-tenant reads), the full checkout lifecycle (items → split → payment
+→ complete → commission freeze → stock decrement → void-requires-refund →
+stock restore), appointment schedule-conflict detection, wallet balance
+rules, all three `Idempotency-Key` outcomes, and attendance session caps.
+`tests/test_arch_no_stale_querysets.py` is a static regression guard (see
+below). Coverage is deliberately not exhaustive yet — see
+`docs/ARCHITECTURE.md` for what's still missing.
+
+Writing this suite caught two real bugs on its first run, both now fixed
+(full writeup in `docs/ARCHITECTURE.md`):
+
+- **13 views across 6 apps leaked data across tenants at the application
+  level** — each had a `queryset = Model.objects.all()` *class attribute*,
+  which runs once at import time, before any tenant scope exists, so
+  `TenantManager` never got a chance to filter it. This never actually
+  leaked in the running server, because Postgres RLS — the database-level
+  second line of defense — was still catching every case; it only leaked
+  when a test ran as a role that bypasses RLS (the same way a misconfigured
+  `BYPASSRLS` production role would). Fixed by moving each into a
+  `get_queryset(self)` method, and guarded against regressing with a test
+  that statically scans every view for the pattern.
+- **Refresh-token reuse detection didn't survive the request that detected
+  it** — the family-wide revoke ran inside the same transaction as the view
+  that was about to raise an error, and Django's `ATOMIC_REQUESTS` rolled
+  that transaction back, undoing the revoke. Fixed by committing the revoke
+  on its own, independent connection in `apps.core.auth_service.
+  _revoke_family_immediately`.
 
 ## Background jobs
 
@@ -178,6 +201,6 @@ path.
 ## What's not built yet
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — kept up to date there
-rather than duplicated here. Headline items: automated tests,
+rather than duplicated here. Headline items: fuller test coverage,
 observability/metrics, a real job queue (vs. the cron commands above),
 activity-log partitioning/retention, and an S3-compatible storage driver.

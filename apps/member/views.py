@@ -17,7 +17,9 @@ from .serializers import BusinessUserSerializer, InviteMemberSerializer, SetPerm
 
 class MemberListCreateView(ListAPIView):
     serializer_class = BusinessUserSerializer
-    queryset = BusinessUser.objects.select_related("user")
+
+    def get_queryset(self):
+        return BusinessUser.objects.select_related("user")
 
     def get_permissions(self):
         self.permission_code = access.PERM_USER_MANAGE if self.request.method == "POST" else None
@@ -54,11 +56,13 @@ class MemberListCreateView(ListAPIView):
 
 class MemberDetailView(RetrieveUpdateAPIView):
     serializer_class = BusinessUserSerializer
-    queryset = BusinessUser.objects.select_related("user")
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
     permission_code = access.PERM_USER_MANAGE
     write = True
+
+    def get_queryset(self):
+        return BusinessUser.objects.select_related("user")
 
     def perform_update(self, serializer):
         instance = serializer.instance

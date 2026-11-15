@@ -19,10 +19,13 @@ class _CatalogPermissionMixin:
 
 class CatalogItemListCreateView(_CatalogPermissionMixin, ListCreateAPIView):
     serializer_class = CatalogItemSerializer
-    queryset = CatalogItem.objects.all().order_by("-id")
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # Fresh `CatalogItem.objects.all()` here, not `super().get_queryset()`:
+        # the latter would fall back to a `queryset` class attribute, which
+        # (if set) is evaluated once at import time, before any tenant scope
+        # exists, permanently baking in an unfiltered queryset.
+        qs = CatalogItem.objects.all().order_by("-id")
         item_type = self.request.query_params.get("type")
         if item_type:
             qs = qs.filter(type=_type_filter_value(item_type))
@@ -45,9 +48,11 @@ def _type_filter_value(name: str) -> int:
 
 class CatalogItemDetailView(_CatalogPermissionMixin, RetrieveUpdateDestroyAPIView):
     serializer_class = CatalogItemSerializer
-    queryset = CatalogItem.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return CatalogItem.objects.all()
 
     def perform_update(self, serializer):
         serializer.save()
@@ -88,6 +93,8 @@ class PackageComponentListCreateView(_CatalogPermissionMixin, ListCreateAPIView)
 
 class PackageComponentDetailView(_CatalogPermissionMixin, RetrieveUpdateDestroyAPIView):
     serializer_class = PackageComponentSerializer
-    queryset = PackageComponent.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return PackageComponent.objects.all()

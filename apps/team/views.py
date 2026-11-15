@@ -22,7 +22,9 @@ class _TeamPermissionMixin:
 
 class TeamMemberListCreateView(_TeamPermissionMixin, ListCreateAPIView):
     serializer_class = TeamMemberSerializer
-    queryset = TeamMember.objects.all().order_by("-id")
+
+    def get_queryset(self):
+        return TeamMember.objects.all().order_by("-id")
 
     def perform_create(self, serializer):
         business = self.request.business_user.business
@@ -36,9 +38,11 @@ class TeamMemberListCreateView(_TeamPermissionMixin, ListCreateAPIView):
 
 class TeamMemberDetailView(_TeamPermissionMixin, RetrieveUpdateDestroyAPIView):
     serializer_class = TeamMemberSerializer
-    queryset = TeamMember.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return TeamMember.objects.all()
 
     def perform_update(self, serializer):
         serializer.save()
@@ -84,7 +88,9 @@ class AvailableTeamMembersView(_TeamPermissionMixin, ListAPIView):
 
 class TimeOffListCreateView(ListAPIView):
     serializer_class = TimeOffSerializer
-    queryset = TeamMemberTimeOff.objects.all().order_by("-id")
+
+    def get_queryset(self):
+        return TeamMemberTimeOff.objects.all().order_by("-id")
 
     def get_permissions(self):
         self.permission_code = access.PERM_TEAM_READ if self.request.method == "GET" else access.PERM_TEAM_WRITE
@@ -174,9 +180,11 @@ class CommissionRateListCreateView(_TeamPermissionMixin, ListCreateAPIView):
 
 class CommissionRateDetailView(_TeamPermissionMixin, RetrieveUpdateDestroyAPIView):
     serializer_class = CommissionRateSerializer
-    queryset = CommissionRate.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return CommissionRate.objects.all()
 
     def perform_destroy(self, instance):
         instance.deleted_at = timezone.now()

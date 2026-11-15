@@ -173,6 +173,48 @@ Suggested cron (adjust the Python/manage.py paths):
 0 3 * * *   cd /path/to/asgipos-python && DB_ROLE=owner .venv/bin/python manage.py retention_sweep
 ```
 
+## What's done in the fourth pass: a test suite, and two real bugs it found
+
+Added `pytest` + `pytest-django` (`DB_ROLE=owner pytest` — see `conftest.py`
+for why) and ~40 tests under `tests/`: auth, tenant isolation (app-level
+and a raw-connection RLS test), the full checkout lifecycle, appointment
+scheduling conflicts, wallet, idempotency, and attendance. Writing them
+surfaced two genuine bugs, now fixed:
+
+1. **Unfiltered querysets from `queryset = Model.objects.all()` class
+   attributes.** That expression runs exactly once, at import time, before
+   any request (and therefore before `apps.core.tenant`'s contextvar scope)
+   exists — `TenantManager.get_queryset()` only adds the `business_id`
+   filter if a scope is already active at the moment `.all()` runs, so a
+   class-attribute queryset is permanently unfiltered. This was silently
+   broken in **13 views across 6 apps** (outlet, customer, catalog, expense,
+   member, team, reminder) — the fix is a `get_queryset(self)` *method*
+   instead, built fresh every request. Confirmed with a failing test
+   (business B could fetch business A's customer by id) before the fix.
+   **This never leaked data in the running dev/prod server**, because RLS —
+   the database-level second line of defense — was still catching every
+   case (confirmed live, same scenario, 404 as expected); it only leaked
+   when tests ran as the `DB_ROLE=owner` role, which bypasses RLS like a
+   production role with `BYPASSRLS` would. That's the entire point of
+   defense-in-depth, demonstrated by accident. `tests/
+   test_arch_no_stale_querysets.py` now statically scans every
+   `apps/*/views.py` for this exact pattern so it can't come back silently.
+2. **Refresh-token reuse detection didn't survive the request that detected
+   it.** `rotate_refresh_token`'s family-wide revoke ran inside the same
+   DB transaction as the view that was about to raise an error — and
+   `ATOMIC_REQUESTS` rolls back a request's entire transaction when the
+   view raises, undoing the revoke along with it. So presenting the
+   *second* token in an already-detected-reused family would still work.
+   Fixed in `apps.core.auth_service._revoke_family_immediately`: the revoke
+   now runs on its own, separate, autocommitting connection, so it survives
+   regardless of how the ambient request's transaction ends. (`refresh_
+   token` has no `business_id`/RLS, so no tenant-scoping dance is needed
+   for that connection.) Verified live with `transaction=True,
+   serialized_rollback=True` (needed so the test's requests are genuinely
+   separate commits, matching production — the default rollback-per-test
+   fixture would have hidden this bug too, the same way `DB_ROLE=owner`
+   hid bug 1).
+
 ## What's still not built
 
 - **Activity-log partitioning** — asgipos-go partitions `activity_log`
@@ -191,6 +233,8 @@ Suggested cron (adjust the Python/manage.py paths):
   configured, same behaviour as the Go server.
 - **S3-compatible storage driver** — only the `local` driver (signed URLs via
   HMAC, file on disk under `STORAGE_DIR`) exists.
-- **Automated tests** — everything so far has been verified by live smoke
-  tests during development, not a `pytest-django` suite. This is the
-  single biggest remaining gap for calling this production-ready.
+- **Test coverage is still partial** — the suite added in the fourth pass
+  covers the highest-value flows (tenant isolation, checkout, appointment
+  conflicts, wallet, idempotency, attendance) but not every module (e.g.
+  no tests yet for records/attachments, reminders, expense summary, CSV
+  import edge cases, or the report queries' actual numbers).

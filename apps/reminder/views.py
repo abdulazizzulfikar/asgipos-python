@@ -37,11 +37,13 @@ class ReminderListCreateView(ListCreateAPIView):
 
 class ReminderDetailView(RetrieveUpdateAPIView):
     serializer_class = SubjectReminderSerializer
-    queryset = SubjectReminder.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
     permission_code = access.PERM_RECORDS_WRITE
     write = True
+
+    def get_queryset(self):
+        return SubjectReminder.objects.all()
 
 
 class ReminderStatusView(APIView):

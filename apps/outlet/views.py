@@ -12,7 +12,14 @@ from .serializers import OutletSerializer
 
 class OutletListCreateView(ListCreateAPIView):
     serializer_class = OutletSerializer
-    queryset = Outlet.objects.all()
+
+    def get_queryset(self):
+        # NOT a `queryset = Outlet.objects.all()` class attribute: that
+        # expression would run once at import time, before any tenant
+        # scope exists, permanently baking in an unfiltered queryset
+        # (TenantManager only filters by tenant.current_scope() at the
+        # moment .all()/.get_queryset() actually runs).
+        return Outlet.objects.all()
 
     def get_permissions(self):
         self.permission_code = None if self.request.method == "GET" else access.PERM_OUTLET_MANAGE
@@ -31,9 +38,11 @@ class OutletListCreateView(ListCreateAPIView):
 
 class OutletDetailView(RetrieveUpdateDestroyAPIView):
     serializer_class = OutletSerializer
-    queryset = Outlet.objects.all()
     lookup_field = "uuid"
     lookup_url_kwarg = "id"
+
+    def get_queryset(self):
+        return Outlet.objects.all()
 
     def get_permissions(self):
         self.permission_code = None if self.request.method == "GET" else access.PERM_OUTLET_MANAGE
